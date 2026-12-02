@@ -1,0 +1,212 @@
+{
+"query": "Mara Lindqvist Slowburn",
+"responses": [
+{
+"username": "peer001",
+"files": [
+{
+"filename": "@@ab12x\\Music\\Now Hits 56 (2003)\\103 - Mara Lindqvist - Slowburn.flac",
+"size": 31000000,
+"extension": "",
+"length": 195,
+"bitDepth": 16,
+"sampleRate": 44100
+}
+],
+"lockedFiles": [],
+"hasFreeUploadSlot": true,
+"queueLength": 2270,
+"uploadSpeed": 8484864
+},
+{
+"username": "peer002",
+"files": [
+{
+"filename": "@@ab12x\\Music\\Cd2\\01 Mara Lindqvist - Slowburn.flac",
+"size": 37000000,
+"extension": "",
+"length": 195,
+"bitDepth": 16,
+"sampleRate": 44100
+}
+],
+"lockedFiles": [],
+"hasFreeUploadSlot": true,
+"queueLength": 0,
+"uploadSpeed": 10339328
+},
+{
+"username": "peer003",
+"files": [
+{
+"filename": "@@mm3po\\Music\\Mara Lindqvist - Body Heat (2003) [Flac 16-44]\\04 - Slowburn.flac",
+"size": 51000000,
+"extension": "",
+"length": 195,
+"bitDepth": 16,
+"sampleRate": 44100
+}
+],
+"lockedFiles": [],
+"hasFreeUploadSlot": false,
+"queueLength": 2270,
+"uploadSpeed": 3324928
+},
+{
+"username": "peer004",
+"files": [
+{
+"filename": "@@ab12x\\Music\\CD 1\\3 Mara Lindqvist  Slowburn.flac",
+"size": 19000000,
+"extension": "",
+"length": 195,
+"bitDepth": 16,
+"sampleRate": 44100
+}
+],
+"lockedFiles": [],
+"hasFreeUploadSlot": false,
+"queueLength": 2270,
+"uploadSpeed": 6772736
+},
+{
+"username": "peer005",
+"files": [
+{
+"filename": "@@qz9kk\\Music\\Mara Lindqvist - Body Heat\\04 - Mara Lindqvist - Slowburn (Extended Mix).flac",
+"size": 66000000,
+"extension": "",
+"length": 196,
+"bitDepth": 16,
+"sampleRate": 44100
+}
+],
+"lockedFiles": [],
+"hasFreeUploadSlot": false,
+"queueLength": 0,
+"uploadSpeed": 3404800
+},
+{
+"username": "peer006",
+"files": [
+{
+"filename": "@@qz9kk\\Music\\Singles\\Mara Lindqvist - Slowburn (Radio Edit).mp3",
+"size": 15000000,
+"extension": "mp3",
+"length": 180,
+"bitRate": 320
+}
+],
+"lockedFiles": [],
+"hasFreeUploadSlot": true,
+"queueLength": 0,
+"uploadSpeed": 536576
+},
+{
+"username": "peer007",
+"files": [
+{
+"filename": "@@ab12x\\Music\\Remixes\\Mara Lindqvist - Slowburn (Chemical Remix).flac",
+"size": 48000000,
+"extension": "",
+"length": 410,
+"bitDepth": 16,
+"sampleRate": 44100
+}
+],
+"lockedFiles": [],
+"hasFreeUploadSlot": false,
+"queueLength": 2270,
+"uploadSpeed": 4738048
+},
+{
+"username": "peer008",
+"files": [
+{
+"filename": "@@qz9kk\\Music\\Pop 2003\\Mara Lindqvist - Slowburn.mp3",
+"size": 25000000,
+"extension": "mp3",
+"length": 195,
+"bitRate": 128
+}
+],
+"lockedFiles": [],
+"hasFreeUploadSlot": true,
+"queueLength": 0,
+"uploadSpeed": 10203136
+},
+{
+"username": "peer009",
+"files": [
+{
+"filename": "@@ab12x\\Music\\Minimal\\Mara Lindqvist - Slowburn (Pell Marrow Edit).flac",
+"size": 72000000,
+"extension": "",
+"length": 616,
+"bitDepth": 16,
+"sampleRate": 44100
+}
+],
+"lockedFiles": [],
+"hasFreeUploadSlot": false,
+"queueLength": 5,
+"uploadSpeed": 5914624
+},
+{
+"username": "peer010",
+"files": [
+{
+"filename": "@@ab12x\\Music\\dubs 2026\\Mara Lindqvist - Slowburn (Pell Marrow Edit)-1.mp3",
+"size": 74000000,
+"extension": "mp3",
+"length": 616,
+"bitRate": 320
+},
+{
+"filename": "@@mm3po\\Music\\dubs 2026-07\\Mara Lindqvist - Slowburn (Pell Marrow Edit).mp3",
+"size": 43000000,
+"extension": "mp3",
+"length": 616,
+"bitRate": 320
+}
+],
+"lockedFiles": [],
+"hasFreeUploadSlot": false,
+"queueLength": 0,
+"uploadSpeed": 1401856
+},
+{
+"username": "peer011",
+"files": [
+{
+"filename": "@@mm3po\\Music\\House & Techno\\Mara Lindqvist - Slowburn (Pell Marrow Edit) [GFR 086].mp3",
+"size": 38000000,
+"extension": "",
+"length": 616,
+"bitRate": 320
+}
+],
+"lockedFiles": [],
+"hasFreeUploadSlot": true,
+"queueLength": 0,
+"uploadSpeed": 7937024
+},
+{
+"username": "peer012",
+"files": [
+{
+"filename": "@@ab12x\\Music\\Other\\Mara Lindqvist - Slow Motion.flac",
+"size": 50000000,
+"extension": "flac",
+"length": 240,
+"bitDepth": 16,
+"sampleRate": 44100
+}
+],
+"lockedFiles": [],
+"hasFreeUploadSlot": true,
+"queueLength": 0,
+"uploadSpeed": 8147968
+}
+]
+}

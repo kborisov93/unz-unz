@@ -1,0 +1,41 @@
+# Copy to config.toml (gitignored). Every value can also be set by env var,
+# e.g. UNZ_SLSKD__API_KEY=... or UNZ_LIBRARY_DIR=...
+# Point at a different file with UNZ_CONFIG=/path/to/config.toml
+
+db_path = "data/unz.db"
+library_dir = "data/library"
+
+[slskd]
+url = "http://localhost:5030"
+# api_key comes from UNZ_SLSKD__API_KEY in .env (shared with slskd)
+# where slskd's /app/downloads is visible on this machine
+downloads_dir = "data/slskd/downloads"
+
+[search]
+timeout_s = 15          # how long slskd collects responses per search
+response_limit = 100    # max peers to collect responses from
+file_limit = 10000
+min_gap_s = 10          # minimum seconds between searches (be nice to the network)
+daily_cap = 300         # max searches per day
+
+[match]
+auto_threshold = 85     # download without asking at or above this score (0-100)
+review_threshold = 60   # between this and auto_threshold: wait for a pick in the dashboard
+accept_mp3_v0 = false   # quality floor is FLAC/lossless, else MP3 320; true also allows VBR V0
+
+[download]
+max_active = 3          # concurrent downloads
+queue_timeout_min = 60  # give up on a peer that keeps us queued this long
+
+[worker]
+sync_interval_min = 360 # re-read sources every 6 hours
+
+[bandcamp]
+# bandcamp.com shows scripts a bot challenge, so unz reuses your browser's cookies.
+# Open https://bandcamp.com/<you>/wishlist in the browser first, then EITHER:
+#   export cookies for bandcamp.com as cookies.txt (e.g. the "Get cookies.txt LOCALLY" extension)
+# cookies_file = "data/bandcamp-cookies.txt"
+#   OR read them straight from a Firefox profile (on WSL, the Windows profile under /mnt/c):
+# cookies_from_browser = "firefox:/mnt/c/Users/<you>/AppData/Roaming/Mozilla/Firefox/Profiles/<xxxx>.default-release"
+# The challenge may be tied to the browser's User-Agent; copy it from that browser:
+# user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ..."

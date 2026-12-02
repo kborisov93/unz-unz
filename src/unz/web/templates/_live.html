@@ -1,0 +1,48 @@
+<div class="grid">
+  <div class="panel">
+    <div class="row" style="justify-content: space-between">
+      <div>
+        {% if not w.running %}<span class="err">● worker stopped</span>
+        {% elif w.paused %}<span class="warn">● paused</span> <span class="dim small">(downloads still tracked, no new searches)</span>
+        {% else %}<span class="ok">● running</span>{% endif %}
+        <div class="dim small">last tick {{ w.last_tick | ago }} · last sync {{ w.last_sync | ago }}</div>
+        {% if w.last_error %}<div class="err small">{{ w.last_error }}</div>{% endif %}
+      </div>
+      <div class="row">
+        <form class="inline" method="post" action="/worker/sync"><button>Sync now</button></form>
+        <form class="inline" method="post" action="/worker/pause"><button>{{ 'Resume' if w.paused else 'Pause' }}</button></form>
+      </div>
+    </div>
+    <div class="chips" style="margin-top: 14px">
+      {% for st in order if counts.get(st) %}
+        <a class="chip" href="/tracks?status={{ st.value }}">{{ st.value | replace('_', ' ') }} <b>{{ counts[st] }}</b></a>
+      {% endfor %}
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="dim small" style="margin-bottom: 8px">Now</div>
+    {% for t in searching %}
+      <div class="row"><span class="st st-searching">searching</span> <a href="/tracks/{{ t.id }}">{{ t.artist }} – {{ t.title }}{% if t.mix %} ({{ t.mix }}){% endif %}</a></div>
+    {% endfor %}
+    {% for d, c, t in downloads %}
+      <div style="margin: 6px 0">
+        <div class="row" style="justify-content: space-between">
+          <a href="/tracks/{{ t.id }}">{{ t.artist }} – {{ t.title }}{% if t.mix %} ({{ t.mix }}){% endif %}</a>
+          <span class="dim small">{{ d.slskd_state or 'requested' }} · {{ c.ext }} · {{ c.username }}</span>
+        </div>
+        <div class="bar"><span style="width: {{ d.progress | round(0) }}%"></span></div>
+      </div>
+    {% endfor %}
+    {% if not searching and not downloads %}<div class="empty">Idle.</div>{% endif %}
+  </div>
+</div>
+
+<h2>Activity</h2>
+<div class="panel log mono">
+  {% for at, level, msg in w.activity %}
+    <div class="{{ 'err' if level in ('WARNING', 'ERROR') }}"><span class="dim">{{ at | local }}</span> {{ msg }}</div>
+  {% else %}
+    <div class="empty">Nothing yet.</div>
+  {% endfor %}
+</div>

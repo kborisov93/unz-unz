@@ -1,0 +1,21 @@
+services:
+  slskd:
+    image: slskd/slskd:latest
+    container_name: slskd
+    restart: unless-stopped
+    # run as the host user so downloaded files are not owned by root
+    user: "${UID:-1000}:${GID:-1000}"
+    ports:
+      - "5030:5030"     # web UI + REST API
+      # Soulseek listen port (forward it on your router for best results).
+      # Not 50300: Windows/Hyper-V often reserves 50000-50459 on WSL machines.
+      - "${SLSKD_SLSK_LISTEN_PORT:-2234}:${SLSKD_SLSK_LISTEN_PORT:-2234}"
+    env_file: .env      # SLSKD_SLSK_USERNAME/PASSWORD, SLSKD_USERNAME/PASSWORD
+    environment:
+      SLSKD_API_KEY: ${UNZ_SLSKD__API_KEY}  # same key unz uses
+      SLSKD_SLSK_LISTEN_PORT: ${SLSKD_SLSK_LISTEN_PORT:-2234}
+      SLSKD_SHARED_DIR: /music
+      SLSKD_REMOTE_CONFIGURATION: "true"
+    volumes:
+      - ./data/slskd:/app            # slskd state; downloads land in ./data/slskd/downloads
+      - ./data/library:/music:ro     # the imported library is shared back to the network

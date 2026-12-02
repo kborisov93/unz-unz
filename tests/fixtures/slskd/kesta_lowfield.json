@@ -1,0 +1,276 @@
+{
+"query": "Kesta Lowfield",
+"responses": [
+{
+"username": "peer001",
+"files": [
+{
+"filename": "@@qz9kk\\Music\\Kesta - Lowfield EP\\02 - Kesta - Lowfield.flac",
+"size": 24000000,
+"extension": "",
+"length": 383,
+"bitDepth": 16,
+"sampleRate": 44100
+},
+{
+"filename": "@@mm3po\\Music\\Kesta - Lowfield EP\\03 - Kesta - Coldfront.flac",
+"size": 11000000,
+"extension": "flac",
+"length": 492,
+"bitDepth": 16,
+"sampleRate": 44100
+}
+],
+"lockedFiles": [],
+"hasFreeUploadSlot": false,
+"queueLength": 216,
+"uploadSpeed": 4146176
+},
+{
+"username": "peer002",
+"files": [
+{
+"filename": "@@mm3po\\Music\\Compilation\\04 - Kesta - Lowfield (Original Mix).flac",
+"size": 17000000,
+"extension": "",
+"length": 383,
+"bitDepth": 16,
+"sampleRate": 44100
+}
+],
+"lockedFiles": [],
+"hasFreeUploadSlot": true,
+"queueLength": 0,
+"uploadSpeed": 8861696
+},
+{
+"username": "peer003",
+"files": [
+{
+"filename": "@@mm3po\\Music\\Kesta - Lowfield EP [2009]\\02 - Lowfield (Original Mix).flac",
+"size": 12000000,
+"extension": "flac",
+"length": 383,
+"bitDepth": 16,
+"sampleRate": 44100
+},
+{
+"filename": "@@ab12x\\Music\\Kesta - Lowfield EP [2009]\\02 - Lowfield - Original Mix.flac",
+"size": 16000000,
+"extension": "",
+"length": 383,
+"bitDepth": 16,
+"sampleRate": 44100
+}
+],
+"lockedFiles": [],
+"hasFreeUploadSlot": true,
+"queueLength": 0,
+"uploadSpeed": 7580672
+},
+{
+"username": "peer004",
+"files": [
+{
+"filename": "@@qz9kk\\Music\\Lowfield (2009)\\Kesta - Lowfield - 02 - Lowfield.flac",
+"size": 13000000,
+"extension": "flac",
+"length": 383,
+"bitDepth": 16,
+"sampleRate": 44100
+}
+],
+"lockedFiles": [],
+"hasFreeUploadSlot": true,
+"queueLength": 0,
+"uploadSpeed": 2031616
+},
+{
+"username": "peer005",
+"files": [
+{
+"filename": "@@ab12x\\Music\\Kesta_-_Lowfield_EP-(FRST19)-WEB-2009\\02-kesta_-_lowfield.mp3",
+"size": 75000000,
+"extension": "",
+"length": 384,
+"bitRate": 320
+},
+{
+"filename": "@@ab12x\\Music\\Kesta_-_Remixes-(FRST26)-WEB-2009\\02-kesta_-_lowfield_(fen_moss_aka_northwall_remix).mp3",
+"size": 77000000,
+"extension": "mp3",
+"length": 369,
+"bitRate": 320
+}
+],
+"lockedFiles": [],
+"hasFreeUploadSlot": true,
+"queueLength": 0,
+"uploadSpeed": 5789696
+},
+{
+"username": "peer006",
+"files": [
+{
+"filename": "@@ab12x\\Music\\Unknown album\\Kesta - Lowfield.mp3",
+"size": 79000000,
+"extension": "mp3",
+"length": 384,
+"bitRate": 320
+},
+{
+"filename": "@@mm3po\\Music\\Remixes\\02 - Kesta - Lowfield (Fen Moss Remix).mp3",
+"size": 79000000,
+"extension": "",
+"length": 369,
+"bitRate": 320
+}
+],
+"lockedFiles": [],
+"hasFreeUploadSlot": true,
+"queueLength": 5,
+"uploadSpeed": 7126016
+},
+{
+"username": "peer007",
+"files": [
+{
+"filename": "@@ab12x\\Music\\Kesta\\02 kesta - lowfield.mp3",
+"size": 33000000,
+"extension": "mp3",
+"length": 384,
+"bitRate": 320
+}
+],
+"lockedFiles": [],
+"hasFreeUploadSlot": true,
+"queueLength": 216,
+"uploadSpeed": 1352704
+},
+{
+"username": "peer008",
+"files": [
+{
+"filename": "@@mm3po\\Music\\Lowfield\\02 Lowfield.mp3",
+"size": 22000000,
+"extension": "",
+"length": 384,
+"bitRate": 320
+}
+],
+"lockedFiles": [],
+"hasFreeUploadSlot": false,
+"queueLength": 27,
+"uploadSpeed": 5314560
+},
+{
+"username": "peer009",
+"files": [
+{
+"filename": "@@qz9kk\\Music\\2010_Various-Platform\\20-Kesta-Lowfield_Fen_Moss_Remix_.flac",
+"size": 23000000,
+"extension": "flac",
+"length": 369,
+"bitDepth": 16,
+"sampleRate": 44100
+}
+],
+"lockedFiles": [],
+"hasFreeUploadSlot": true,
+"queueLength": 0,
+"uploadSpeed": 10022912
+},
+{
+"username": "peer010",
+"files": [
+{
+"filename": "@@mm3po\\Music\\[2015] Mix\\11 Kesta - Lowfield (Fen Moss a.k.a. Northwall remix).flac",
+"size": 44000000,
+"extension": "flac",
+"length": 369,
+"bitDepth": 16,
+"sampleRate": 44100
+}
+],
+"lockedFiles": [],
+"hasFreeUploadSlot": true,
+"queueLength": 2270,
+"uploadSpeed": 7704576
+},
+{
+"username": "peer011",
+"files": [
+{
+"filename": "@@ab12x\\Music\\techno favourites\\Kesta - Lowfield (Fen Moss Remix).opus",
+"size": 79000000,
+"extension": "opus",
+"length": 369
+},
+{
+"filename": "@@qz9kk\\Music\\techno favourites\\Kesta - Lowfield.opus",
+"size": 17000000,
+"extension": "opus",
+"length": 383
+}
+],
+"lockedFiles": [],
+"hasFreeUploadSlot": true,
+"queueLength": 0,
+"uploadSpeed": 4579328
+},
+{
+"username": "peer012",
+"files": [
+{
+"filename": "@@mm3po\\Music\\Old rips\\Kesta - Lowfield.mp3",
+"size": 12000000,
+"extension": "mp3",
+"length": 384,
+"bitRate": 160
+},
+{
+"filename": "@@qz9kk\\Music\\Old rips\\The Lab 02\\2-07 - Kesta - Lowfield.mp3",
+"size": 73000000,
+"extension": "",
+"length": 296,
+"bitRate": 192
+}
+],
+"lockedFiles": [],
+"hasFreeUploadSlot": true,
+"queueLength": 216,
+"uploadSpeed": 1140736
+},
+{
+"username": "peer013",
+"files": [
+{
+"filename": "@@qz9kk\\Music\\theme + remixes\\Kesta - Lowfield (Northwall Remix).m4a",
+"size": 64000000,
+"extension": "",
+"length": 354,
+"bitRate": 229
+}
+],
+"lockedFiles": [],
+"hasFreeUploadSlot": true,
+"queueLength": 216,
+"uploadSpeed": 5244928
+},
+{
+"username": "peer014",
+"files": [
+{
+"filename": "@@qz9kk\\Music\\Kesta - Lowfield EP\\cover.jpg",
+"size": 43000000,
+"extension": "jpg",
+"length": null
+}
+],
+"lockedFiles": [],
+"hasFreeUploadSlot": true,
+"queueLength": 216,
+"uploadSpeed": 7527424
+}
+]
+}

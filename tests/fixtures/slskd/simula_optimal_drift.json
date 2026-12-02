@@ -1,0 +1,200 @@
+{
+"query": "Simula Optimal Drift",
+"responses": [
+{
+"username": "peer001",
+"files": [
+{
+"filename": "@@mm3po\\Music\\VA-Scope_1998-2000-(Label.300)-2017\\15-simula-optimal_drift.mp3",
+"size": 54000000,
+"extension": "",
+"length": 308,
+"bitRate": 320
+}
+],
+"lockedFiles": [],
+"hasFreeUploadSlot": true,
+"queueLength": 27,
+"uploadSpeed": 6245376
+},
+{
+"username": "peer002",
+"files": [
+{
+"filename": "@@qz9kk\\Music\\Simula & Pell - Scope 98_00 (2017)\\15 Simula - Optimal Drift.mp3",
+"size": 50000000,
+"extension": "mp3",
+"length": 308,
+"bitRate": 320
+}
+],
+"lockedFiles": [],
+"hasFreeUploadSlot": true,
+"queueLength": 0,
+"uploadSpeed": 2156544
+},
+{
+"username": "peer003",
+"files": [
+{
+"filename": "@@ab12x\\Music\\Simula and Pell - Scope 98 00 {Label.300 Vinyl}\\15. Simula - Optimal Drift.flac",
+"size": 68000000,
+"extension": "flac",
+"length": 308,
+"bitDepth": 16,
+"sampleRate": 44100
+}
+],
+"lockedFiles": [],
+"hasFreeUploadSlot": true,
+"queueLength": 27,
+"uploadSpeed": 10412032
+},
+{
+"username": "peer004",
+"files": [
+{
+"filename": "@@qz9kk\\Music\\Simula & Pell - Scope 98_00 (2017)\\15 Simula - Optimal Drift.mp3",
+"size": 21000000,
+"extension": "mp3",
+"length": 308,
+"bitRate": 320
+}
+],
+"lockedFiles": [],
+"hasFreeUploadSlot": true,
+"queueLength": 216,
+"uploadSpeed": 956416
+},
+{
+"username": "peer005",
+"files": [
+{
+"filename": "@@qz9kk\\Music\\VA-Scope_1998-2000-(Label.300)-2017\\15-simula-optimal_drift.mp3",
+"size": 68000000,
+"extension": "mp3",
+"length": 308,
+"bitRate": 320
+}
+],
+"lockedFiles": [],
+"hasFreeUploadSlot": true,
+"queueLength": 2270,
+"uploadSpeed": 9434112
+},
+{
+"username": "peer006",
+"files": [
+{
+"filename": "@@qz9kk\\Music\\Simula & Pell - Scope 98_00 (2017)\\15 Simula - Optimal Drift.mp3",
+"size": 56000000,
+"extension": "",
+"length": 308,
+"bitRate": 320
+}
+],
+"lockedFiles": [],
+"hasFreeUploadSlot": true,
+"queueLength": 5,
+"uploadSpeed": 6663168
+},
+{
+"username": "peer007",
+"files": [
+{
+"filename": "@@qz9kk\\Music\\Simula & Pell - Scope 98_00 (2017)\\15 Simula - Optimal Drift.mp3",
+"size": 75000000,
+"extension": "",
+"length": 308,
+"bitRate": 320
+}
+],
+"lockedFiles": [],
+"hasFreeUploadSlot": true,
+"queueLength": 216,
+"uploadSpeed": 6768640
+},
+{
+"username": "peer008",
+"files": [
+{
+"filename": "@@qz9kk\\Music\\Simula and Pell - Scope 98 00 {Label.300 Vinyl}\\15. Simula - Optimal Drift.flac",
+"size": 50000000,
+"extension": "",
+"length": 308,
+"bitDepth": 16,
+"sampleRate": 44100
+}
+],
+"lockedFiles": [],
+"hasFreeUploadSlot": true,
+"queueLength": 0,
+"uploadSpeed": 3553280
+},
+{
+"username": "peer009",
+"files": [
+{
+"filename": "@@ab12x\\Music\\Simula & Pell - Scope 98_00 (2017)\\15 Simula - Optimal Drift.mp3",
+"size": 15000000,
+"extension": "mp3",
+"length": 308,
+"bitRate": 320
+}
+],
+"lockedFiles": [],
+"hasFreeUploadSlot": true,
+"queueLength": 0,
+"uploadSpeed": 5755904
+},
+{
+"username": "peer010",
+"files": [
+{
+"filename": "@@ab12x\\Music\\Simula & Pell - Scope 98_00 (2017)\\15 Simula - Optimal Drift.mp3",
+"size": 34000000,
+"extension": "mp3",
+"length": 308,
+"bitRate": 320
+}
+],
+"lockedFiles": [],
+"hasFreeUploadSlot": true,
+"queueLength": 0,
+"uploadSpeed": 54272
+},
+{
+"username": "peer011",
+"files": [
+{
+"filename": "@@qz9kk\\Music\\Scope 98-00\\4-15 optimal drift.flac",
+"size": 80000000,
+"extension": "flac",
+"length": 308,
+"bitDepth": 24,
+"sampleRate": 44100
+}
+],
+"lockedFiles": [],
+"hasFreeUploadSlot": true,
+"queueLength": 27,
+"uploadSpeed": 1753088
+},
+{
+"username": "peer012",
+"files": [
+{
+"filename": "@@qz9kk\\Music\\VA-Scope\\15-simula-optimal_drift-dps.mp3",
+"size": 41000000,
+"extension": "mp3",
+"length": 308,
+"bitRate": 267
+}
+],
+"lockedFiles": [],
+"hasFreeUploadSlot": false,
+"queueLength": 27,
+"uploadSpeed": 478208
+}
+]
+}

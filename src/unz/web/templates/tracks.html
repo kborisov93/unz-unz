@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}Tracks · unz{% endblock %}
+{% block body %}
+<h1>Tracks <span class="dim small">{{ total }}</span></h1>
+<div class="chips" style="margin-bottom: 16px">
+  <a class="chip {{ 'on' if not status }}" href="/tracks{{ '?q=' ~ q if q }}">all</a>
+  {% for st in order if counts.get(st) %}
+    <a class="chip {{ 'on' if status == st.value }}" href="/tracks?status={{ st.value }}{{ '&q=' ~ q if q }}">{{ st.value | replace('_', ' ') }} <b>{{ counts[st] }}</b></a>
+  {% endfor %}
+</div>
+
+<div class="panel" style="padding: 0">
+<table>
+  <thead><tr><th>Artist</th><th>Title</th><th>Mix</th><th class="num">Length</th><th>Status</th><th>Note</th><th></th></tr></thead>
+  <tbody>
+  {% for t in tracks %}
+    <tr>
+      <td>{{ t.artist }}</td>
+      <td><a href="/tracks/{{ t.id }}">{{ t.title }}</a></td>
+      <td class="dim">{{ t.mix or '' }}</td>
+      <td class="num dim">{{ t.duration_s | dur }}</td>
+      <td><span class="st st-{{ t.status.value }}">{{ t.status.value | replace('_', ' ') }}</span></td>
+      <td class="dim small">{{ t.error or '' }}{% if t.status.value in ('not_found', 'failed') and t.next_attempt_at %} · retry {{ t.next_attempt_at | ago }}{% endif %}</td>
+      <td class="row" style="justify-content: flex-end">
+        {% if t.status.value in ('not_found', 'failed', 'ignored', 'needs_review') %}
+          <form class="inline" method="post" action="/tracks/{{ t.id }}/retry"><button class="small">Search again</button></form>
+        {% endif %}
+        {% if t.status.value not in ('ignored', 'imported') %}
+          <form class="inline" method="post" action="/tracks/{{ t.id }}/ignore"><button class="small">Ignore</button></form>
+        {% endif %}
+      </td>
+    </tr>
+  {% else %}
+    <tr><td colspan="7" class="empty">No tracks.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% if pages > 1 %}
+<div class="row" style="margin-top: 12px">
+  {% if page > 1 %}<a class="btn" href="/tracks?{{ qs(page=page-1) }}">← prev</a>{% endif %}
+  <span class="dim">page {{ page }} / {{ pages }}</span>
+  {% if page < pages %}<a class="btn" href="/tracks?{{ qs(page=page+1) }}">next →</a>{% endif %}
+</div>
+{% endif %}
+{% endblock %}

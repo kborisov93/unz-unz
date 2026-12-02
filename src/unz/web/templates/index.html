@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block body %}
+<div id="live" data-live="/live" data-every="3000">
+  <div class="empty">Loading…</div>
+</div>
+
+<div class="grid" style="margin-top: 8px">
+  <div>
+    <h2>Needs review</h2>
+    <div class="panel">
+      {% for t in review %}
+        <div class="row" style="justify-content: space-between; padding: 4px 0">
+          <a href="/tracks/{{ t.id }}">{{ t.artist }} – {{ t.title }}{% if t.mix %} ({{ t.mix }}){% endif %}</a>
+          <span class="dim small">{{ t.error or '' }}</span>
+        </div>
+      {% else %}
+        <div class="empty">Nothing to review.</div>
+      {% endfor %}
+      {% if counts.get(order[0], 0) > review|length %}<a class="small dim" href="/tracks?status=needs_review">all {{ counts[order[0]] }} →</a>{% endif %}
+    </div>
+  </div>
+  <div>
+    <h2>Recently imported</h2>
+    <div class="panel">
+      {% for t in recent %}
+        <div class="row" style="justify-content: space-between; padding: 4px 0">
+          <a href="/tracks/{{ t.id }}">{{ t.artist }} – {{ t.title }}{% if t.mix %} ({{ t.mix }}){% endif %}</a>
+          <span class="dim small">{{ t.updated_at | ago }}</span>
+        </div>
+      {% else %}
+        <div class="empty">Nothing imported yet.</div>
+      {% endfor %}
+    </div>
+  </div>
+</div>
+<script>fetch("/live").then(r => r.text()).then(h => document.getElementById("live").innerHTML = h);</script>
+{% endblock %}

@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+dist/
+
+# local config and secrets
+config.toml
+.env
+
+# runtime data (db, slskd state, downloads, library)
+data/

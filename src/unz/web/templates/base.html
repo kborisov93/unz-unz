@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}unz{% endblock %}</title>
+<style>
+  :root {
+    --bg: #111214; --panel: #1a1c1f; --line: #2a2d31; --text: #e6e6e6; --dim: #8b9098;
+    --accent: #f0b429; --ok: #3ecf8e; --warn: #f0b429; --bad: #ef5b5b; --info: #5b9cef;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  a { color: inherit; }
+  header { display: flex; align-items: center; gap: 24px; padding: 12px 24px; border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 2; }
+  header .logo { font-weight: 800; letter-spacing: .5px; color: var(--accent); text-decoration: none; font-size: 16px; }
+  header nav a { text-decoration: none; color: var(--dim); margin-right: 16px; }
+  header nav a.on, header nav a:hover { color: var(--text); }
+  header form.search { margin-left: auto; }
+  main { max-width: 1280px; margin: 0 auto; padding: 24px; }
+  h1 { font-size: 20px; margin: 0 0 16px; }
+  h2 { font-size: 15px; margin: 28px 0 10px; color: var(--dim); font-weight: 600; text-transform: uppercase; letter-spacing: .6px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px; }
+  .grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--dim); font-weight: 500; font-size: 12px; }
+  tr:hover td { background: #1f2226; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .dim { color: var(--dim); }
+  .small { font-size: 12px; }
+  .mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 12px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip { display: inline-flex; gap: 6px; align-items: baseline; padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; text-decoration: none; color: var(--dim); background: var(--panel); }
+  .chip b { color: var(--text); font-variant-numeric: tabular-nums; }
+  .chip.on { border-color: var(--accent); color: var(--text); }
+  .st { display: inline-block; padding: 1px 8px; border-radius: 4px; font-size: 12px; white-space: nowrap; background: #2a2d31; }
+  .st-imported, .st-matched { background: #163d2c; color: var(--ok); }
+  .st-needs_review { background: #3d3216; color: var(--warn); }
+  .st-not_found, .st-failed { background: #3d1c1c; color: var(--bad); }
+  .st-downloading, .st-searching { background: #182b45; color: var(--info); }
+  .st-ignored { color: var(--dim); }
+  button, .btn { font: inherit; font-size: 13px; padding: 5px 12px; border-radius: 6px; border: 1px solid var(--line); background: #24272b; color: var(--text); cursor: pointer; text-decoration: none; display: inline-block; }
+  button:hover, .btn:hover { border-color: var(--dim); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #111; font-weight: 600; }
+  button.small { padding: 2px 8px; font-size: 12px; }
+  input[type=text], input[type=search], input[type=url] { font: inherit; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--line); background: #0d0e10; color: var(--text); }
+  form.inline { display: inline; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .bar { height: 6px; background: #2a2d31; border-radius: 3px; overflow: hidden; min-width: 120px; }
+  .bar > span { display: block; height: 100%; background: var(--info); }
+  .err { color: var(--bad); }
+  .ok { color: var(--ok); }
+  .warn { color: var(--warn); }
+  .score { font-weight: 700; font-variant-numeric: tabular-nums; }
+  .score.hi { color: var(--ok); } .score.mid { color: var(--warn); } .score.lo { color: var(--dim); }
+  details summary { cursor: pointer; color: var(--dim); margin: 8px 0; }
+  .log { max-height: 280px; overflow: auto; }
+  .log div { padding: 2px 0; border-bottom: 1px solid #1f2226; }
+  img.art { width: 120px; height: 120px; object-fit: cover; border-radius: 6px; background: #222; }
+  .empty { color: var(--dim); padding: 12px 0; }
+</style>
+</head>
+<body>
+<header>
+  <a class="logo" href="/">unz-unz</a>
+  <nav>
+    <a href="/" class="{{ 'on' if nav == 'home' }}">Overview</a>
+    <a href="/tracks" class="{{ 'on' if nav == 'tracks' }}">Tracks</a>
+    <a href="/tracks?status=needs_review" >Review</a>
+    <a href="/sources" class="{{ 'on' if nav == 'sources' }}">Sources</a>
+  </nav>
+  <form class="search" action="/tracks"><input type="search" name="q" placeholder="Search tracks" value="{{ q or '' }}"></form>
+</header>
+<main>
+{% block body %}{% endblock %}
+</main>
+<script>
+  // refresh any [data-live] element from its URL every few seconds
+  for (const el of document.querySelectorAll("[data-live]")) {
+    const tick = async () => {
+      try {
+        const r = await fetch(el.dataset.live, {headers: {"X-Partial": "1"}});
+        if (r.ok) el.innerHTML = await r.text();
+      } catch (e) {}
+    };
+    setInterval(tick, Number(el.dataset.every || 3000));
+  }
+</script>
+</body>
+</html>

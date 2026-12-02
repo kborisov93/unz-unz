@@ -1,0 +1,108 @@
+{% extends "base.html" %}
+{% block title %}{{ t.artist }} – {{ t.title }} · unz{% endblock %}
+
+{% macro cand_table(rows, action=True, note=None) %}
+<div class="panel" style="padding: 0">
+<table>
+  <thead><tr><th class="num">Score</th><th>File</th><th>Format</th><th class="num">Length</th><th>Peer</th><th>Why</th><th></th></tr></thead>
+  <tbody>
+  {% for c in rows %}
+    {% set d = c.score_detail | fromjson %}
+    <tr>
+      <td class="num"><span class="score {{ 'hi' if c.score >= settings.match.auto_threshold else 'mid' if c.score >= settings.match.review_threshold else 'lo' }}">{{ c.score | round(0) | int }}</span></td>
+      <td><div>{{ c.filename | fname }}</div><div class="dim small">{{ c.filename | folder }}</div></td>
+      <td class="mono">{{ c.ext }}{% if c.bitrate %} {{ c.bitrate }}k{% elif c.bit_depth %} {{ c.bit_depth }}/{{ ((c.sample_rate or 0) / 1000) | round(1) }}k{% endif %} <span class="dim">{{ (c.size / 1e6) | round(1) }}MB</span></td>
+      <td class="num">{{ c.length_s | dur }}{% if d.length_diff_s is defined and d.length_diff_s > 0 %} <span class="dim small">±{{ d.length_diff_s | int }}s</span>{% endif %}</td>
+      <td class="small">{{ c.username }}<div class="dim">{{ 'free slot' if c.peer_free_slot else 'queue ' ~ c.peer_queue }} · {{ ((c.peer_speed or 0) / 1024) | int }} KB/s</div></td>
+      <td class="small dim">
+        {% if note == 'fail' %}<span class="err">{{ c.fail_reason }}</span>
+        {% elif c.reject_reason %}{{ c.reject_reason }}
+        {% else %}title {{ d.title }} · artist {{ d.artist }} · mix {{ d.mix }} · len {{ d.length }} · fmt {{ d.format }} · peer {{ d.peer }}{% endif %}
+      </td>
+      <td>{% if action %}<form class="inline" method="post" action="/tracks/{{ t.id }}/pick/{{ c.id }}"><button class="small {{ 'primary' if loop.first }}">Download</button></form>{% endif %}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endmacro %}
+
+{% block body %}
+<div class="row" style="gap: 20px; align-items: flex-start">
+  {% if t.artwork_url %}<img class="art" src="{{ t.artwork_url }}" alt="">{% endif %}
+  <div style="flex: 1">
+    <h1 style="margin-bottom: 4px">{{ t.artist }} – {{ t.title }}{% if t.mix %} <span class="dim">({{ t.mix }})</span>{% endif %}</h1>
+    <div class="row">
+      <span class="st st-{{ t.status.value }}">{{ t.status.value | replace('_', ' ') }}</span>
+      {% if t.duration_s %}<span class="dim">{{ t.duration_s | dur }}</span>{% endif %}
+      {% if t.kind != 'track' %}<span class="dim">· {{ t.kind }}</span>{% endif %}
+      {% if t.error %}<span class="dim">· {{ t.error }}</span>{% endif %}
+      {% if t.next_attempt_at and t.status.value in ('not_found', 'failed') %}<span class="dim">· next search {{ t.next_attempt_at | ago }}</span>{% endif %}
+    </div>
+    {% if t.local_path %}<div class="mono ok" style="margin-top: 6px">{{ t.local_path }}</div>{% endif %}
+    <div class="small dim" style="margin-top: 8px">
+      {% for item, src in items %}
+        <div>from <b>{{ src.name or src.url }}</b>: <a href="{{ item.source_url }}" target="_blank" rel="noreferrer">{{ item.raw_title }}</a>{% if item.removed_at %} (removed {{ item.removed_at | ago }}){% endif %}</div>
+      {% endfor %}
+    </div>
+    <div class="row" style="margin-top: 12px">
+      <form class="inline" method="post" action="/tracks/{{ t.id }}/retry"><button>Search again</button></form>
+      {% if t.status.value != 'ignored' %}<form class="inline" method="post" action="/tracks/{{ t.id }}/ignore"><button>Ignore</button></form>{% endif %}
+    </div>
+  </div>
+</div>
+
+<div class="grid" style="margin-top: 16px">
+  <form class="panel" method="post" action="/tracks/{{ t.id }}/edit">
+    <div class="dim small" style="margin-bottom: 8px">Fix the parsed title (searches again)</div>
+    <div class="row">
+      <input type="text" name="artist" value="{{ t.artist }}" placeholder="Artist" required>
+      <input type="text" name="title" value="{{ t.title }}" placeholder="Title" required>
+      <input type="text" name="mix" value="{{ t.mix or '' }}" placeholder="Mix (optional)">
+      <button>Save</button>
+    </div>
+  </form>
+  <form class="panel" method="post" action="/tracks/{{ t.id }}/retry">
+    <div class="dim small" style="margin-bottom: 8px">Search Soulseek with your own words{% if t.search_override %} (now: <span class="mono">{{ t.search_override }}</span>){% endif %}</div>
+    <div class="row">
+      <input type="text" name="query" value="{{ t.search_override or '' }}" placeholder="e.g. artist title remixer" style="flex: 1">
+      <button>Search</button>
+    </div>
+  </form>
+</div>
+
+<h2>Candidates <span class="dim">{{ good | length }}</span></h2>
+{% if good %}{{ cand_table(good) }}{% else %}<div class="empty">No acceptable files found{% if t.status.value == 'new' %} yet{% endif %}.</div>{% endif %}
+
+{% if failed %}
+<h2>Failed <span class="dim">{{ failed | length }}</span></h2>
+{{ cand_table(failed, action=True, note='fail') }}
+{% endif %}
+
+{% if misses %}
+<details {{ 'open' if not good }}>
+  <summary>Near misses ({{ misses | length }}): files the matcher rejected, with the reason</summary>
+  {{ cand_table(misses, action=True) }}
+</details>
+{% endif %}
+
+{% if downloads %}
+<h2>Downloads</h2>
+<div class="panel" style="padding: 0">
+<table>
+  <thead><tr><th>Started</th><th>File</th><th>State</th><th class="num">Progress</th><th>Error</th></tr></thead>
+  <tbody>
+  {% for d in downloads %}
+    <tr>
+      <td class="dim">{{ d.started_at | ago }}</td>
+      <td>{{ d.candidate.filename | fname }} <span class="dim small">{{ d.candidate.username }}</span></td>
+      <td>{{ d.state.value }} <span class="dim small">{{ d.slskd_state or '' }}</span></td>
+      <td class="num">{{ d.progress | round(0) | int }}%</td>
+      <td class="err small">{{ d.error or '' }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endif %}
+{% endblock %}
