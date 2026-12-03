@@ -36,7 +36,11 @@ class SearchSettings(BaseModel):
 class MatchSettings(BaseModel):
     auto_threshold: float = 85  # download without asking at or above this score
     review_threshold: float = 60  # between this and auto: wait for a pick in the dashboard
-    accept_mp3_v0: bool = False  # also take VBR V0 MP3s (~245-290 kbps) when there is no FLAC/320
+    # lossless formats to accept; all count the same. Rekordbox plays flac, aiff, wav and alac (.m4a);
+    # it cannot play ape or wv, so they are off by default
+    lossless_formats: list[str] = ["flac", "aiff", "wav", "alac"]
+    accept_mp3_320: bool = True  # fallback when no lossless copy is found
+    accept_mp3_v0: bool = False  # also take VBR V0 MP3s (~245-290 kbps)
     keep_candidates: int = 25  # acceptable files stored per track
     keep_near_misses: int = 15  # rejected files stored per track, shown on the review page
     retry_days: list[int] = [1, 3, 7, 14, 30]  # back-off between searches for tracks not found
@@ -51,6 +55,17 @@ class DownloadSettings(BaseModel):
 class WorkerSettings(BaseModel):
     sync_interval_min: int = 360  # re-read sources every N minutes
     tick_s: float = 10  # how often the worker checks downloads / starts work
+
+
+class LibrarySettings(BaseModel):
+    # also look in these folders for tracks you already have (e.g. your existing collection)
+    scan_dirs: list[Path] = []
+    skip_existing: bool = True  # don't search/download tracks already found in the library or scan_dirs
+    write_playlists: bool = True  # write one .m3u8 per source into <library>/_playlists
+    rescan_min: int = 60  # the worker re-indexes changed files this often
+
+    def dirs(self, library_dir: Path) -> list[Path]:
+        return [library_dir, *self.scan_dirs]
 
 
 class BandcampSettings(BaseModel):
@@ -74,6 +89,7 @@ class Settings(BaseSettings):
     match: MatchSettings = MatchSettings()
     download: DownloadSettings = DownloadSettings()
     worker: WorkerSettings = WorkerSettings()
+    library: LibrarySettings = LibrarySettings()
     bandcamp: BandcampSettings = BandcampSettings()
 
     @classmethod

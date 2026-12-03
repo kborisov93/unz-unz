@@ -10,7 +10,7 @@
 
 <div class="panel" style="padding: 0">
 <table>
-  <thead><tr><th>Name</th><th>Kind</th><th class="num">Items</th><th class="num">Imported</th><th>Last sync</th><th></th></tr></thead>
+  <thead><tr><th>Name</th><th>Kind</th><th class="num">Items</th><th class="num">Have</th><th>Folder</th><th>Last sync</th><th></th></tr></thead>
   <tbody>
   {% for s in sources %}
     <tr class="{{ 'dim' if not s.enabled }}">
@@ -18,6 +18,13 @@
       <td>{{ s.kind.value | replace('_', ' ') }}</td>
       <td class="num">{{ listed.get(s.id, 0) }}</td>
       <td class="num">{{ done.get(s.id, 0) }}</td>
+      <td>
+        <form class="row" method="post" action="/sources/{{ s.id }}/folder">
+          <input type="text" name="folder" value="{{ s.folder or '' }}" placeholder="(library root)" style="width: 160px" title="Subfolder of the library, or an absolute path">
+          <button class="small">Set</button>
+        </form>
+        {% if write_playlists %}<div class="dim small mono" title="Playlist file">{{ playlist[s.id].name }}</div>{% endif %}
+      </td>
       <td class="dim">{{ s.last_synced_at | ago }}</td>
       <td class="row" style="justify-content: flex-end">
         <form class="inline" method="post" action="/sources/{{ s.id }}/toggle"><button class="small">{{ 'Disable' if s.enabled else 'Enable' }}</button></form>
@@ -25,10 +32,14 @@
       </td>
     </tr>
   {% else %}
-    <tr><td colspan="6" class="empty">No sources yet.</td></tr>
+    <tr><td colspan="7" class="empty">No sources yet.</td></tr>
   {% endfor %}
   </tbody>
 </table>
 </div>
+<p class="dim small">Downloads go to <span class="mono">{{ library_dir }}</span> (change it in <a href="/settings">Settings</a>), or to the source's folder:
+a name is a subfolder of the library, a full path is used as is. "Have" counts downloaded tracks and ones already in your library.
+{% if write_playlists %}Each source also gets a playlist in <span class="mono">{{ library_dir }}/_playlists/</span>, in the source's order, for importing into Rekordbox.
+<form class="inline" method="post" action="/library/playlists"><button class="small">Write playlists now</button></form>{% endif %}</p>
 <p class="dim small">New sources are synced by the worker right away; all sources are re-read every {{ sync_hours }} hours. Sync now from the overview.</p>
 {% endblock %}

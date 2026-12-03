@@ -36,6 +36,7 @@
   .chip.on { border-color: var(--accent); color: var(--text); }
   .st { display: inline-block; padding: 1px 8px; border-radius: 4px; font-size: 12px; white-space: nowrap; background: #2a2d31; }
   .st-imported, .st-matched { background: #163d2c; color: var(--ok); }
+  .st-in_library { background: #1d3530; color: #8fd9c0; }
   .st-needs_review { background: #3d3216; color: var(--warn); }
   .st-not_found, .st-failed { background: #3d1c1c; color: var(--bad); }
   .st-downloading, .st-searching { background: #182b45; color: var(--info); }
@@ -59,6 +60,17 @@
   .log div { padding: 2px 0; border-bottom: 1px solid #1f2226; }
   img.art { width: 120px; height: 120px; object-fit: cover; border-radius: 6px; background: #222; }
   .empty { color: var(--dim); padding: 12px 0; }
+  input[type=number] { font: inherit; width: 80px; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--line); background: #0d0e10; color: var(--text); }
+  textarea { font: 12px/1.5 ui-monospace, Menlo, Consolas, monospace; width: 100%; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--line); background: #0d0e10; color: var(--text); }
+  label.check { display: inline-flex; gap: 6px; align-items: center; margin-right: 14px; }
+  dl.kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0; }
+  dl.kv dt { color: var(--dim); } dl.kv dd { margin: 0; overflow-wrap: anywhere; }
+  .embed iframe { width: 100%; border: 0; border-radius: 6px; background: #000; }
+  button.play { width: 28px; padding: 2px 0; }
+  #player { position: fixed; left: 0; right: 0; bottom: 0; display: none; gap: 12px; align-items: center; padding: 8px 24px; background: var(--panel); border-top: 1px solid var(--line); z-index: 3; }
+  #player.on { display: flex; }
+  #player audio { flex: 1; height: 36px; }
+  body.playing main { padding-bottom: 80px; }
 </style>
 </head>
 <body>
@@ -69,13 +81,28 @@
     <a href="/tracks" class="{{ 'on' if nav == 'tracks' }}">Tracks</a>
     <a href="/tracks?status=needs_review" >Review</a>
     <a href="/sources" class="{{ 'on' if nav == 'sources' }}">Sources</a>
+    <a href="/settings" class="{{ 'on' if nav == 'settings' }}">Settings</a>
   </nav>
   <form class="search" action="/tracks"><input type="search" name="q" placeholder="Search tracks" value="{{ q or '' }}"></form>
 </header>
 <main>
 {% block body %}{% endblock %}
 </main>
+<div id="player"><button class="small" onclick="stopPlayer()">✕</button><span id="player-label" class="small"></span><audio controls preload="none"></audio></div>
 <script>
+  // one player for the whole page: play(url, label) from any ▶ button
+  const player = document.getElementById("player"), audio = player.querySelector("audio");
+  function play(url, label) {
+    document.getElementById("player-label").textContent = label || "";
+    player.classList.add("on"); document.body.classList.add("playing");
+    audio.src = url; audio.play();
+  }
+  function stopPlayer() { audio.pause(); audio.removeAttribute("src"); player.classList.remove("on"); document.body.classList.remove("playing"); }
+  // platform players are only loaded when asked for (they are heavy and phone home)
+  function loadEmbed(btn) {
+    const box = btn.closest(".embed");
+    box.innerHTML = `<iframe src="${box.dataset.src}" height="${box.dataset.h || 166}" allow="autoplay; encrypted-media" allowfullscreen></iframe>`;
+  }
   // refresh any [data-live] element from its URL every few seconds
   for (const el of document.querySelectorAll("[data-live]")) {
     const tick = async () => {

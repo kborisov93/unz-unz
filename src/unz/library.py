@@ -10,7 +10,10 @@ from pathlib import Path
 import mutagen
 from mutagen.flac import FLAC
 from mutagen.id3 import COMM, ID3, TIT2, TPE1, TXXX, ID3NoHeaderError
+from mutagen.aiff import AIFF
 from mutagen.mp3 import MP3
+from mutagen.mp4 import MP4, MP4FreeForm
+from mutagen.wave import WAVE
 
 log = logging.getLogger(__name__)
 
@@ -53,12 +56,24 @@ def unique_path(path: Path) -> Path:
     raise FileExistsError(path)
 
 
+def _tag_id3(tags: ID3, *, artist: str, full_title: str, source: str, track_id: int) -> None:
+    if not tags.getall("TPE1"):
+        tags.add(TPE1(encoding=3, text=artist))
+    if not tags.getall("TIT2"):
+        tags.add(TIT2(encoding=3, text=full_title))
+    tags.add(TXXX(encoding=3, desc="UNZ_SOURCE", text=source))
+    tags.add(TXXX(encoding=3, desc="UNZ_TRACK_ID", text=str(track_id)))
+    if not tags.getall("COMM"):
+        tags.add(COMM(encoding=3, lang="eng", desc="", text=source))
+
+
 def write_tags(path: Path, *, artist: str, title: str, mix: str | None, source_urls: list[str], track_id: int) -> None:
     """Keep the file's own tags; fill in artist/title only when missing; always record where it came from."""
     full_title = f"{title} ({mix})" if mix else title
     source = " ".join(source_urls)
+    suffix = path.suffix.lower()
     try:
-        if path.suffix.lower() == ".flac":
+        if suffix == ".flac":
             f = FLAC(path)
             if not f.get("artist"):
                 f["artist"] = artist
@@ -69,22 +84,34 @@ def write_tags(path: Path, *, artist: str, title: str, mix: str | None, source_u
             if not f.get("comment"):
                 f["comment"] = source
             f.save()
-        elif path.suffix.lower() == ".mp3":
+        elif suffix == ".mp3":
             try:
                 tags = ID3(path)
             except ID3NoHeaderError:
                 MP3(path).add_tags()
                 tags = ID3(path)
-            if not tags.getall("TPE1"):
-                tags.add(TPE1(encoding=3, text=artist))
-            if not tags.getall("TIT2"):
-                tags.add(TIT2(encoding=3, text=full_title))
-            tags.add(TXXX(encoding=3, desc="UNZ_SOURCE", text=source))
-            tags.add(TXXX(encoding=3, desc="UNZ_TRACK_ID", text=str(track_id)))
-            if not tags.getall("COMM"):
-                tags.add(COMM(encoding=3, lang="eng", desc="", text=source))
+            _tag_id3(tags, artist=artist, full_title=full_title, source=source, track_id=track_id)
             tags.save(path)
-        else:  # aiff/wav: best effort through mutagen's generic interface
+        elif suffix in (".aiff", ".aif", ".wav"):  # ID3 chunk, which Rekordbox reads
+            f = AIFF(path) if suffix != ".wav" else WAVE(path)
+            if f.tags is None:
+                f.add_tags()
+            _tag_id3(f.tags, artist=artist, full_title=full_title, source=source, track_id=track_id)
+            f.save()
+        elif suffix == ".m4a":
+            f = MP4(path)
+            if f.tags is None:
+                f.add_tags()
+            if not f.tags.get("\xa9ART"):
+                f.tags["\xa9ART"] = [artist]
+            if not f.tags.get("\xa9nam"):
+                f.tags["\xa9nam"] = [full_title]
+            if not f.tags.get("\xa9cmt"):
+                f.tags["\xa9cmt"] = [source]
+            f.tags["----:com.apple.iTunes:UNZ_SOURCE"] = [MP4FreeForm(source.encode())]
+            f.tags["----:com.apple.iTunes:UNZ_TRACK_ID"] = [MP4FreeForm(str(track_id).encode())]
+            f.save()
+        else:
             f = mutagen.File(path, easy=True)
             if f is not None and f.tags is not None:
                 if not f.tags.get("artist"):
@@ -94,6 +121,17 @@ def write_tags(path: Path, *, artist: str, title: str, mix: str | None, source_u
                 f.save()
     except Exception as e:  # a tagging problem must not lose the file
         log.warning("could not tag %s: %s", path, e)
+
+
+def folder_for(library_dir: Path, folder: str | None) -> Path:
+    """A source's folder: absolute, or relative to the library."""
+    if not folder:
+        return library_dir
+    p = Path(folder).expanduser()
+    if p.is_absolute():
+        return p
+    parts = [UNSAFE.sub("-", x).strip(" .") for x in re.split(r"[\\/]", folder)]
+    return library_dir.joinpath(*[x for x in parts if x])  # no ".." escapes
 
 
 def import_file(

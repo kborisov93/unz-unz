@@ -41,16 +41,79 @@
     </div>
     {% if t.local_path %}<div class="mono ok" style="margin-top: 6px">{{ t.local_path }}</div>{% endif %}
     <div class="small dim" style="margin-top: 8px">
-      {% for item, src in items %}
-        <div>from <b>{{ src.name or src.url }}</b>: <a href="{{ item.source_url }}" target="_blank" rel="noreferrer">{{ item.raw_title }}</a>{% if item.removed_at %} (removed {{ item.removed_at | ago }}){% endif %}</div>
+      {% for item, src, embed, meta in items %}
+        <div>from <b>{{ src.name or src.url }}</b>{% if item.position is not none %} #{{ item.position + 1 }}{% endif %}: <a href="{{ item.source_url }}" target="_blank" rel="noreferrer">{{ item.raw_title }}</a>{% if item.removed_at %} (removed {{ item.removed_at | ago }}){% endif %}</div>
       {% endfor %}
     </div>
     <div class="row" style="margin-top: 12px">
+      {% if t.status.value == 'in_library' %}<form class="inline" method="post" action="/tracks/{{ t.id }}/force" onsubmit="return confirm('Search and download it anyway?')"><button>Download anyway</button></form>{% endif %}
       <form class="inline" method="post" action="/tracks/{{ t.id }}/retry"><button>Search again</button></form>
       {% if t.status.value != 'ignored' %}<form class="inline" method="post" action="/tracks/{{ t.id }}/ignore"><button>Ignore</button></form>{% endif %}
     </div>
   </div>
 </div>
+
+<h2>Listen</h2>
+<div class="grid">
+  {% if t.local_path %}
+  <div class="panel">
+    <div class="dim small" style="margin-bottom: 8px">{{ 'Your copy' if t.status.value == 'in_library' else 'Downloaded file' }}</div>
+    <audio controls preload="none" src="/tracks/{{ t.id }}/audio" style="width: 100%"></audio>
+  </div>
+  {% endif %}
+  {% for item, src, embed, meta in items %}
+  <div class="panel">
+    <div class="dim small" style="margin-bottom: 8px">{{ src.kind.value.split('_')[0] | capitalize }}: <a href="{{ item.source_url }}" target="_blank" rel="noreferrer">open on the site</a></div>
+    {% if embed %}
+    <div class="embed" data-src="{{ embed }}" data-h="{{ 200 if src.kind.value == 'youtube' else 120 if src.kind.value == 'bandcamp_wishlist' else 166 }}">
+      <button onclick="loadEmbed(this)">▶ Play here</button>
+    </div>
+    {% endif %}
+  </div>
+  {% endfor %}
+</div>
+
+{% set lf = library_file %}
+{% if t.local_path %}
+<h2>File</h2>
+<div class="grid">
+  <div class="panel">
+    <dl class="kv">
+      <dt>Path</dt><dd class="mono">{{ t.local_path }}</dd>
+      {% set fmt = t.file_format or (lf.ext if lf) %}
+      {% set kbps = t.file_bitrate or (lf.bitrate if lf) %}
+      {% set depth = t.file_bit_depth or (lf.bit_depth if lf) %}
+      {% set rate = t.file_sample_rate or (lf.sample_rate if lf) %}
+      <dt>Format</dt><dd>{{ fmt or '?' }}{% if depth %} · {{ depth }}-bit{% endif %}{% if rate %} · {{ (rate / 1000) | round(1) }} kHz{% endif %}{% if kbps %} · {{ kbps }} kbps{% endif %}</dd>
+      <dt>Size</dt><dd>{{ (t.file_size or (lf.size if lf)) | size }}</dd>
+      <dt>Length</dt><dd>{{ (t.file_duration_s or (lf.duration_s if lf)) | dur }}{% if t.duration_s %} <span class="dim">(source {{ t.duration_s | dur }})</span>{% endif %}</dd>
+      {% if t.soulseek_user %}
+      <dt>From</dt><dd>{{ t.soulseek_user }} <div class="mono dim">{{ t.soulseek_path }}</div></dd>
+      <dt>Imported</dt><dd>{{ t.imported_at | local('%Y-%m-%d %H:%M') }}</dd>
+      {% elif t.status.value == 'in_library' %}
+      <dt>Note</dt><dd class="dim">Already in your library, so it was not downloaded.</dd>
+      {% endif %}
+    </dl>
+  </div>
+  {% set tags = file_tags or ((lf.tags | fromjson) if lf else {}) %}
+  {% if tags %}
+  <div class="panel">
+    <div class="dim small" style="margin-bottom: 8px">Tags in the file</div>
+    <dl class="kv small">{% for k, v in tags | dictsort %}<dt>{{ k }}</dt><dd>{{ v }}</dd>{% endfor %}</dl>
+  </div>
+  {% endif %}
+</div>
+{% endif %}
+
+{% for item, src, embed, meta in items if meta %}
+<details>
+  <summary>What {{ src.name or src.kind.value }} says about it</summary>
+  <div class="panel"><dl class="kv small">
+    <dt>added to list</dt><dd>{{ item.added_at | local('%Y-%m-%d') }}</dd>
+    {% for k, v in meta | dictsort %}<dt>{{ k }}</dt><dd>{{ v | join(', ') if v is iterable and v is not string else v }}</dd>{% endfor %}
+  </dl></div>
+</details>
+{% endfor %}
 
 <div class="grid" style="margin-top: 16px">
   <form class="panel" method="post" action="/tracks/{{ t.id }}/edit">

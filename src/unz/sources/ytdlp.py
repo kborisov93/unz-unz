@@ -75,6 +75,20 @@ def best_thumbnail(info: dict[str, Any]) -> str | None:
     return thumbs[-1].get("url") if thumbs else None
 
 
+META_KEYS = (
+    "channel", "channel_id", "channel_url", "uploader", "uploader_id", "uploader_url",
+    "upload_date", "release_date", "release_year", "timestamp", "genre", "genres", "tags",
+    "album", "label", "license", "track", "artist", "artists",
+)
+
+
+def pick_meta(info: dict[str, Any], **extra: Any) -> dict[str, Any]:
+    """The useful, non-empty metadata fields of a yt-dlp info dict."""
+    out = {k: info[k] for k in META_KEYS if info.get(k) not in (None, "", [], {})}
+    out.update({k: v for k, v in extra.items() if v is not None})
+    return out
+
+
 def entries(info: dict[str, Any]) -> list[dict[str, Any]]:
     if info.get("_type") in ("playlist", "multi_video"):
         return [e for e in info.get("entries") or [] if e]

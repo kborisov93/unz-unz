@@ -73,3 +73,28 @@ def test_unresolved_new_items_are_retried_later(tmp_path):
         r = sync_source(s, src, FakeFetcher([SourceTrack("s9", "https://x/s9", resolved=False)]))
         assert (r.unresolved, r.new_items) == (1, 0)
         assert s.scalar(select(SourceItem)) is None
+
+
+def test_position_and_metadata_are_kept_and_backfilled(tmp_path):
+    import json
+
+    db = Database(tmp_path / "unz.db")
+    with db.session() as s:
+        src = Source(kind=SourceKind.soundcloud, url="https://soundcloud.com/me/likes")
+        s.add(src)
+        s.flush()
+        a = st("s1", "Kesta - Lowfield")
+        a.meta = {"genre": "Techno", "upload_date": "20240101"}
+        sync_source(s, src, FakeFetcher([a, st("s2", "Tomo Rell - Coldwater")]))
+        items = {i.external_id: i for i in src.items}
+        assert items["s1"].position == 0 and json.loads(items["s1"].meta)["genre"] == "Techno"
+
+        # order changes; an item synced before metadata existed is fetched again in full
+        items["s2"].meta = None
+        f = FakeFetcher([st("s2", "Tomo Rell - Coldwater"), a])
+        f.items[0].meta = {"genre": "House"}
+        sync_source(s, src, f)
+        assert f.known_seen == {"s1"}
+        assert (items["s2"].position, items["s1"].position) == (0, 1)
+        assert json.loads(items["s2"].meta) == {"genre": "House"}
+        assert json.loads(items["s1"].meta)["genre"] == "Techno"  # unresolved re-listing keeps it

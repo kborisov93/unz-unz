@@ -128,6 +128,24 @@ def _art(item: dict[str, Any]) -> str | None:
     return f"https://f4.bcbits.com/img/a{art_id}_10.jpg" if art_id else item.get("item_art_url")
 
 
+def _item_meta(it: dict[str, Any], **extra: Any) -> dict[str, Any]:
+    meta = {
+        "platform": "bandcamp",
+        "band": it.get("band_name"),
+        "band_url": it.get("band_url"),
+        "item_type": it.get("item_type") or it.get("tralbum_type"),
+        "item_title": it.get("item_title"),
+        "item_url": it.get("item_url"),
+        "tralbum_id": it.get("tralbum_id") or it.get("item_id"),
+        "label": it.get("label"),
+        "genre_id": it.get("genre_id"),
+        "added": it.get("added"),
+        "released": it.get("release_date"),
+        **extra,
+    }
+    return {k: v for k, v in meta.items() if v not in (None, "", [])}
+
+
 class BandcampFetcher:
     def __init__(self, settings: BandcampSettings, http_client: Http | None = None):
         self._settings = settings
@@ -183,6 +201,7 @@ class BandcampFetcher:
                         artist_hint=band,
                         duration_s=it.get("featured_track_duration"),
                         artwork_url=_art(it),
+                        meta=_item_meta(it, bandcamp_track_id=tid),
                     )
                 )
                 continue
@@ -206,6 +225,8 @@ class BandcampFetcher:
             # unresolved: the sync leaves it out and tries again next time
             return [SourceTrack(external_id=f"{prefix}?", url=url, resolved=False)]
         album_artist = tralbum.get("artist") or it.get("band_name")
+        current = tralbum.get("current") or {}
+        release = tralbum.get("album_release_date") or current.get("release_date")
         tracks = []
         for t in tralbum.get("trackinfo") or []:
             artist = t.get("artist") or album_artist
@@ -219,6 +240,14 @@ class BandcampFetcher:
                     artist_hint=artist,
                     duration_s=t.get("duration"),
                     artwork_url=_art(it),
+                    meta=_item_meta(
+                        it,
+                        bandcamp_track_id=t.get("track_id") or t.get("id"),
+                        album=it.get("item_title"),
+                        album_artist=album_artist,
+                        track_number=t.get("track_num"),
+                        release_date=release,
+                    ),
                 )
             )
         return tracks

@@ -7,7 +7,18 @@ from mutagen.flac import FLAC
 
 from unz.config import Settings
 from unz.db import Database
-from unz.models import Candidate, Download, DownloadState, Track, TrackStatus, utcnow
+from unz.models import (
+    Candidate,
+    Download,
+    DownloadState,
+    LibraryFile,
+    Source,
+    SourceItem,
+    SourceKind,
+    Track,
+    TrackStatus,
+    utcnow,
+)
 from unz.pipeline import Pipeline, SearchBudgetExhausted
 from unz.slskd import SearchFile, SearchResponse, SlskdError, Transfer
 
@@ -116,6 +127,32 @@ async def test_search_download_import(env):
     tags = FLAC(dest)
     assert tags["artist"] == ["Artist"] and tags["unz_track_id"] == [str(tid)]
     assert fake.cancelled == ["t1"]  # removed from slskd's list
+    with db.session() as s:  # what the file is and where it came from
+        t = s.get(Track, tid)
+        assert (t.file_format, t.file_bit_depth, t.file_sample_rate) == ("flac", 16, 44100)
+        assert (t.soulseek_user, t.soulseek_path) == ("alice", GOOD) and t.imported_at is not None
+        assert s.query(LibraryFile).filter_by(path=str(dest.resolve())).one().key == "artist|song|"
+
+
+async def test_import_into_source_folder_and_playlist(env):
+    settings, db, tid, tmp = env
+    with db.session() as s:
+        src = Source(kind=SourceKind.youtube, url="https://youtube.com/playlist?list=A", name="Warm: ups", folder="Warmups/2026")
+        s.add(src)
+        s.add(SourceItem(source=src, track_id=tid, external_id="v1", source_url="https://y/v1", position=0))
+    fake = FakeSlskd({"artist song": [resp("alice", GOOD)]})
+    p = Pipeline(db, fake, settings)
+    await p.search_track(tid)
+    await p.start_downloads()
+    f = tmp / "downloads" / "Artist - Album" / "01 - Artist - Song.flac"
+    f.parent.mkdir(parents=True)
+    f.write_bytes(minimal_flac())
+    fake.set_state("alice", GOOD, "Completed, Succeeded", 100)
+    await p.tick()
+    dest = tmp / "library" / "Warmups" / "2026" / "Artist - Song.flac"
+    assert dest.exists()
+    m3u = (tmp / "library" / "_playlists" / "Warm- ups.m3u8").read_text()
+    assert m3u.splitlines()[-1] == "../Warmups/2026/Artist - Song.flac"
 
 
 async def test_failed_download_moves_to_next_candidate(env):

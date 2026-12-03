@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import Any, Protocol
 
 
 class SourceError(RuntimeError):
@@ -22,6 +22,8 @@ class SourceTrack:
     duration_s: float | None = None
     artwork_url: str | None = None
     resolved: bool = True  # False: listed only by id (already known, details not fetched)
+    # whatever else the source says about it: channel, genre, release date, album, label, ids...
+    meta: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -36,5 +38,6 @@ class Fetcher(Protocol):
 
         Items whose external_id is in `known_ids` may be returned unresolved:
         the caller already has them and only needs to know they are still listed.
+        Return items in the list's own order.
         """
         ...

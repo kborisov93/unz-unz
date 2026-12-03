@@ -22,6 +22,7 @@ class YouTubeFetcher:
                     artist_hint=e.get("artist") or ", ".join(e.get("artists") or []) or None,
                     duration_s=e.get("duration"),
                     artwork_url=ytdlp.best_thumbnail(e),
+                    meta=ytdlp.pick_meta(e, platform="youtube", video_id=e["id"]),
                 )
             )
         return FetchResult(name=info.get("title"), items=items)

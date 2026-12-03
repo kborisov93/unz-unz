@@ -3,7 +3,7 @@
 # Point at a different file with UNZ_CONFIG=/path/to/config.toml
 
 db_path = "data/unz.db"
-library_dir = "data/library"
+library_dir = "data/library"   # download folder; per-source subfolders are set in the dashboard
 
 [slskd]
 url = "http://localhost:5030"
@@ -21,11 +21,21 @@ daily_cap = 300         # max searches per day
 [match]
 auto_threshold = 85     # download without asking at or above this score (0-100)
 review_threshold = 60   # between this and auto_threshold: wait for a pick in the dashboard
-accept_mp3_v0 = false   # quality floor is FLAC/lossless, else MP3 320; true also allows VBR V0
+# lossless formats to accept, all ranked the same; Rekordbox can't play "ape" or "wv"
+lossless_formats = ["flac", "aiff", "wav", "alac"]
+accept_mp3_320 = true   # fall back to MP3 320 when there is no lossless copy
+accept_mp3_v0 = false   # also allow VBR V0
 
 [download]
 max_active = 3          # concurrent downloads
 queue_timeout_min = 60  # give up on a peer that keeps us queued this long
+
+[library]
+# folders with music you already have; tracks found there (or in library_dir) are not downloaded again
+scan_dirs = []          # e.g. ["/mnt/c/Users/<you>/Music"]
+skip_existing = true
+write_playlists = true  # one .m3u8 per source in <library_dir>/_playlists, in the source's order
+rescan_min = 60
 
 [worker]
 sync_interval_min = 360 # re-read sources every 6 hours

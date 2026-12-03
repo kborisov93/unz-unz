@@ -81,6 +81,8 @@ def test_wishlist_pages_and_expands_albums():
     assert by_id["a222:1"].raw_title == "Dusk Arcade - 1996"  # VA title already has the artist
     assert by_id["a222:1"].url == "https://label.bandcamp.com/track/1996"
     assert by_id["a222:2"].raw_title == "Brumal - Lattice"
+    assert by_id["t111"].meta["bandcamp_track_id"] == 111 and by_id["t111"].meta["band"] == "Rhäa"
+    assert by_id["a222:2"].meta["album"] == "Comp" and by_id["a222:2"].meta["bandcamp_track_id"] == 2
 
 
 def test_known_albums_are_not_fetched_again():

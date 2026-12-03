@@ -2,7 +2,8 @@
 
 Syncs YouTube playlists, SoundCloud likes/playlists and Bandcamp wishlists, finds the
 tracks on Soulseek through [slskd](https://github.com/slskd/slskd), downloads the best
-copy (FLAC, else MP3 320) and files it into a tagged library.
+copy (lossless: FLAC, AIFF, WAV or ALAC; else MP3 320) and files it into a tagged library.
+Tracks you already have are skipped, and every source gets an .m3u8 playlist for Rekordbox.
 
 ## Setup
 
@@ -32,16 +33,28 @@ uv run unz run                       # worker + dashboard on http://127.0.0.1:80
 - It re-reads your sources every 6 hours. You can also trigger "Sync now" from the dashboard.
 - It searches one track at a time, respecting `[search] min_gap_s` and `daily_cap`.
 - It downloads up to 3 tracks at once.
-- It imports finished files into `data/library/` as `Artist - Title (Mix).ext`.
+- It imports finished files into the download folder as `Artist - Title (Mix).ext`. The folder is
+  `data/library/` by default; change it on the Settings page, or give a source its own folder on the Sources page.
+- It skips tracks that are already in the library or in your extra scan folders (Settings), and marks them
+  `in_library`. "Download anyway" on the track page overrides this.
+- It writes `<library>/_playlists/<source>.m3u8` in each source's order, including tracks you already had.
+  In Rekordbox: File > Import > Playlist.
 
-The **dashboard** has four pages:
+The **dashboard** has five pages:
 - **Overview:** live worker state, downloads, activity log, "needs review" list.
 - **Tracks:** filter by status, search.
 - **Track page:**
+  - listen: the platform's own player (YouTube, SoundCloud, Bandcamp), and the downloaded file;
+  - the file's format, bit depth, sample rate and tags, which peer it came from, and what the source
+    says about the track (genre, release date, album, channel…);
   - all candidates with a score breakdown; download any of them;
   - near misses with the reason each was rejected;
   - fix a badly parsed artist/title/mix, or search Soulseek with your own words.
-- **Sources:** add, disable or remove sources.
+- **Sources:** add, disable or remove sources; set each source's folder.
+- **Settings:** download folder, folders to check for tracks you already have, accepted formats, thresholds.
+  These are stored in the database and override `config.toml`.
+
+There is also a player at the bottom of every page (▶ in the track list).
 
 The same steps by hand:
 
@@ -55,15 +68,18 @@ uv run unz candidates 42 --misses
 uv run unz pick 42 1234              # download a specific candidate
 uv run unz retry 42 --query "artist title remixer"
 uv run unz ignore 42
+uv run unz scan                      # index library + scan folders, mark tracks you already have
+uv run unz playlists                 # rewrite the per-source .m3u8 files
 uv run unz slskd search "anything"   # raw Soulseek search
 ```
 
 ## How tracks move
 
 ```
-new ──search──▶ matched ──download──▶ downloading ──▶ imported
-          ├──▶ needs_review   (best score between review and auto threshold: pick in the dashboard)
-          └──▶ not_found      (searched again after 1, 3, 7, 14, 30 days)
+new ──(already in library)──▶ in_library
+ └──search──▶ matched ──download──▶ downloading ──▶ imported
+        ├──▶ needs_review   (best score between review and auto threshold: pick in the dashboard)
+        └──▶ not_found      (searched again after 1, 3, 7, 14, 30 days)
 a failed download moves on to the next candidate; with none left the track backs off like not_found
 ```
 
@@ -71,11 +87,15 @@ a failed download moves on to the next candidate; with none left the track backs
   anything titled like a set or podcast, and whole EPs are set to `ignored` with a note.
   "Search again" on the track page brings them back.
 - **Matching** (`src/unz/matcher.py`) only accepts:
-  - lossless files or MP3 at 320 kbps;
+  - a lossless format from `[match] lossless_formats` (FLAC, AIFF, WAV, ALAC in .m4a by default; all rank
+    the same), or MP3 at 320 kbps;
   - the right title and artist;
   - the exact mix (an edit or remix is a different track);
   - a length within 20 s of the source.
-  Among the files that pass, it prefers FLAC and peers with a free slot and a short queue.
+  Among the files that pass, it prefers lossless and peers with a free slot and a short queue.
+  The extension is trusted for now; a spectral check for transcodes is next (see `docs/ROADMAP.md`).
+- **Metadata**: each source item keeps its position in the list and what the source says about it.
+  Each imported track keeps its codec, bit depth, sample rate, size, tags and Soulseek origin.
 - **Tags**: a file's own tags are kept. unz fills in missing artist/title and adds
   `UNZ_SOURCE` (the source URL) and `UNZ_TRACK_ID`.
 

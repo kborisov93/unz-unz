@@ -61,3 +61,67 @@ def test_add_source(client):
     client.post("/sources", data={"url": "https://www.youtube.com/playlist?list=PL1"})
     with client.db.session() as s:
         assert s.query(Source).filter_by(kind=SourceKind.youtube).count() == 1
+
+
+def test_listen_file_and_force(client, tmp_path):
+    from test_pipeline import minimal_flac
+
+    f = tmp_path / "lib" / "Artist - Song.flac"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_bytes(minimal_flac() + b"\0" * 1000)
+    tid = client.track_id
+    assert client.get(f"/tracks/{tid}/audio").status_code == 404  # nothing local yet
+    with client.db.session() as s:
+        t = s.get(Track, tid)
+        t.status, t.local_path, t.file_format, t.file_bit_depth = TrackStatus.in_library, str(f), "flac", 16
+    r = client.get(f"/tracks/{tid}/audio", headers={"Range": "bytes=0-3"})
+    assert r.status_code == 206 and r.content == b"fLaC" and r.headers["content-type"] == "audio/flac"
+    page = client.get(f"/tracks/{tid}").text
+    assert "w.soundcloud.com/player/?url=https%3A%2F%2Fsc%2F1" in page  # the platform's player
+    assert f"/tracks/{tid}/audio" in page and "Download anyway" in page and "16-bit" in page
+    assert "▶" in client.get("/tracks").text
+
+    client.post(f"/tracks/{tid}/force")
+    with client.db.session() as s:
+        t = s.get(Track, tid)
+        assert t.force_download and t.status is TrackStatus.new and t.local_path is None
+    # only the track's own file is ever served
+    assert client.get(f"/tracks/{tid}/audio").status_code == 404
+
+
+def test_embed_urls():
+    from unz.web.app import embed_url
+
+    yt = SourceItem(external_id="abc123", source_url="https://www.youtube.com/watch?v=abc123", meta="{}")
+    assert embed_url(yt, SourceKind.youtube) == "https://www.youtube-nocookie.com/embed/abc123?autoplay=1"
+    bc = SourceItem(external_id="a222:7", source_url="https://x.bandcamp.com/track/y", meta=None)
+    assert "EmbeddedPlayer/track=7/" in embed_url(bc, SourceKind.bandcamp_wishlist)
+    bc_single = SourceItem(external_id="t111", source_url="https://x.bandcamp.com/track/y", meta=None)
+    assert "track=111/" in embed_url(bc_single, SourceKind.bandcamp_wishlist)
+
+
+def test_settings_page(client, tmp_path):
+    assert client.get("/settings").status_code == 200
+    music = tmp_path / "music"
+    r = client.post("/settings", data={"library_dir": str(music), "scan_dirs": "/a\n\n/b ", "lossless_formats": ["flac", "wav"],
+                                      "skip_existing": "true", "auto_threshold": "90", "review_threshold": "50"})
+    assert r.status_code == 200 and "Saved" in r.text and music.is_dir()
+    page = client.get("/settings").text
+    assert str(music) in page and "/a\n/b" in page
+    from unz.settings_store import effective
+
+    eff = effective(client.db, client.app.state.settings)
+    assert eff.match.lossless_formats == ["flac", "wav"] and not eff.match.accept_mp3_320 and eff.match.auto_threshold == 90
+    assert not eff.library.write_playlists and eff.library.skip_existing
+
+    bad = client.post("/settings", data={"library_dir": str(music), "auto_threshold": "90", "review_threshold": "50"})
+    assert "accept at least one format" in bad.text
+
+
+def test_source_folder(client):
+    with client.db.session() as s:
+        sid = s.query(Source).one().id
+    client.post(f"/sources/{sid}/folder", data={"folder": " Warmups "})
+    with client.db.session() as s:
+        assert s.get(Source, sid).folder == "Warmups"
+    assert "Warmups" in client.get("/sources").text

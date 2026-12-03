@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 
 from sqlalchemy import select
@@ -27,16 +28,21 @@ class SyncResult:
 def sync_source(session: Session, source: Source, fetcher: Fetcher | None = None) -> SyncResult:
     fetcher = fetcher or get_fetcher(source.kind)
     existing = {i.external_id: i for i in source.items}
-    fetched = fetcher.fetch(source.url, set(existing))
+    # items synced before metadata was kept are fetched in full once more, to fill it in
+    fetched = fetcher.fetch(source.url, {k for k, i in existing.items() if i.meta is not None})
     if fetched.name and not source.name:
         source.name = fetched.name
 
     res = SyncResult(source=source.name or source.url, listed=len(fetched.items))
     seen: set[str] = set()
-    for st in fetched.items:
+    for position, st in enumerate(fetched.items):
         seen.add(st.external_id)
         item = existing.get(st.external_id)
         if item is not None:
+            item.position = position
+            if st.resolved and st.raw_title:
+                item.meta = json.dumps(st.meta, default=str)
+                item.source_url = st.url or item.source_url
             if item.removed_at is not None:
                 item.removed_at = None
                 res.reappeared += 1
@@ -71,6 +77,8 @@ def sync_source(session: Session, source: Source, fetcher: Fetcher | None = None
                 external_id=st.external_id,
                 source_url=st.url,
                 raw_title=st.raw_title,
+                position=position,
+                meta=json.dumps(st.meta, default=str),
             )
         )
         res.new_items += 1

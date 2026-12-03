@@ -64,6 +64,7 @@ class TrackStatus(enum.StrEnum):
     downloading = "downloading"
     downloaded = "downloaded"
     imported = "imported"
+    in_library = "in_library"  # a matching file already exists in the library or a scanned folder
     failed = "failed"
     ignored = "ignored"
 
@@ -84,6 +85,7 @@ class Source(Base):
     url: Mapped[str] = mapped_column(String, unique=True)
     name: Mapped[str | None] = mapped_column(String)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    folder: Mapped[str | None] = mapped_column(String)  # library subfolder (or absolute path) for its tracks
     last_synced_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
 
@@ -107,7 +109,20 @@ class Track(Base):
     )
     search_override: Mapped[str | None] = mapped_column(String)  # manual query from the dashboard
     local_path: Mapped[str | None] = mapped_column(String)
+    force_download: Mapped[bool] = mapped_column(Boolean, default=False)  # ignore an existing library copy
     error: Mapped[str | None] = mapped_column(Text)
+
+    # the downloaded file (filled on import)
+    file_format: Mapped[str | None] = mapped_column(String)
+    file_bitrate: Mapped[int | None] = mapped_column(Integer)  # kbps
+    file_bit_depth: Mapped[int | None] = mapped_column(Integer)
+    file_sample_rate: Mapped[int | None] = mapped_column(Integer)
+    file_size: Mapped[int | None] = mapped_column(Integer)
+    file_duration_s: Mapped[float | None] = mapped_column(Float)
+    file_tags: Mapped[str | None] = mapped_column(Text)  # JSON: album, label, year, genre... as in the file
+    soulseek_user: Mapped[str | None] = mapped_column(String)
+    soulseek_path: Mapped[str | None] = mapped_column(String)
+    imported_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     next_attempt_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
@@ -128,6 +143,8 @@ class SourceItem(Base):
     external_id: Mapped[str] = mapped_column(String)
     source_url: Mapped[str | None] = mapped_column(String)
     raw_title: Mapped[str | None] = mapped_column(String)  # title as the source showed it
+    position: Mapped[int | None] = mapped_column(Integer)  # order in the list (0 = first)
+    meta: Mapped[str | None] = mapped_column(Text)  # JSON: uploader, genre, release date, label, ids...
     added_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
     removed_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
 
@@ -195,3 +212,34 @@ class SearchLog(Base):
     responses: Mapped[int] = mapped_column(Integer, default=0)
     files: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, index=True)
+
+
+class LibraryFile(Base):
+    """An audio file found in the library or an extra scanned folder."""
+
+    __tablename__ = "library_files"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    path: Mapped[str] = mapped_column(String, unique=True)
+    key: Mapped[str] = mapped_column(String, index=True)  # same normalization as Track.key
+    artist: Mapped[str | None] = mapped_column(String)
+    title: Mapped[str | None] = mapped_column(String)
+    mix: Mapped[str | None] = mapped_column(String)
+    ext: Mapped[str | None] = mapped_column(String)
+    duration_s: Mapped[float | None] = mapped_column(Float)
+    bitrate: Mapped[int | None] = mapped_column(Integer)
+    bit_depth: Mapped[int | None] = mapped_column(Integer)
+    sample_rate: Mapped[int | None] = mapped_column(Integer)
+    size: Mapped[int] = mapped_column(Integer, default=0)
+    mtime: Mapped[float] = mapped_column(Float, default=0.0)
+    tags: Mapped[str | None] = mapped_column(Text)  # JSON
+    scanned_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
+
+
+class AppSetting(Base):
+    """Settings changed from the dashboard; they override config.toml."""
+
+    __tablename__ = "app_settings"
+
+    key: Mapped[str] = mapped_column(String, primary_key=True)  # dotted path, e.g. "match.lossless_formats"
+    value: Mapped[str] = mapped_column(Text)  # JSON

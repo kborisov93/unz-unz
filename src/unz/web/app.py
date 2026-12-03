@@ -9,16 +9,29 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, quote, urlencode, urlparse
 
 from fastapi import FastAPI, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, or_, select
 
+from unz import playlists, settings_store
 from unz.config import Settings
 from unz.db import Database
-from unz.models import Candidate, Download, DownloadState, Source, SourceItem, Track, TrackStatus, utcnow
+from unz.library_index import AUDIO_SUFFIXES
+from unz.models import (
+    Candidate,
+    Download,
+    DownloadState,
+    LibraryFile,
+    Source,
+    SourceItem,
+    SourceKind,
+    Track,
+    TrackStatus,
+    utcnow,
+)
 from unz.pipeline import Pipeline
 from unz.slskd import SlskdClient, SlskdError
 from unz.sources import SourceError, detect_kind
@@ -37,8 +50,13 @@ STATUS_ORDER = [
     TrackStatus.failed,
     TrackStatus.downloaded,
     TrackStatus.imported,
+    TrackStatus.in_library,
     TrackStatus.ignored,
 ]
+HAVE_FILE = (TrackStatus.imported, TrackStatus.in_library)
+FORMAT_CHOICES = ["flac", "aiff", "wav", "alac", "ape", "wv"]
+AUDIO_TYPES = {".flac": "audio/flac", ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".wav": "audio/wav",
+               ".aiff": "audio/aiff", ".aif": "audio/aiff", ".ogg": "audio/ogg", ".opus": "audio/ogg"}
 
 
 def ago(dt: datetime | None) -> str:
@@ -75,7 +93,30 @@ def local(dt: datetime | None, fmt: str = "%H:%M:%S") -> str:
     return dt.astimezone().strftime(fmt) if dt else ""
 
 
-TEMPLATES.env.filters.update(ago=ago, dur=dur, local=local, fname=fname, folder=folder, fromjson=lambda s: json.loads(s or "{}"))
+def embed_url(item: SourceItem, kind: SourceKind) -> str | None:
+    """The platform's own player for a source item, or None."""
+    meta = json.loads(item.meta or "{}")
+    url = item.source_url or ""
+    if kind is SourceKind.youtube:
+        vid = meta.get("video_id") or item.external_id
+        if not vid and "youtu" in url:
+            vid = (parse_qs(urlparse(url).query).get("v") or [None])[0]
+        return f"https://www.youtube-nocookie.com/embed/{quote(vid)}?autoplay=1" if vid else None
+    if kind is SourceKind.soundcloud and url:
+        return f"https://w.soundcloud.com/player/?url={quote(url, safe='')}&auto_play=true&visual=false&color=%23f0b429"
+    if kind is SourceKind.bandcamp_wishlist:
+        tid = meta.get("bandcamp_track_id") or item.external_id.rsplit(":", 1)[-1].lstrip("t")
+        if str(tid).isdigit():
+            return (f"https://bandcamp.com/EmbeddedPlayer/track={tid}/size=large/bgcol=1a1c1f/linkcol=f0b429/"
+                    "tracklist=false/artwork=small/transparent=true/")
+    return None
+
+
+def size(n: int | None) -> str:
+    return f"{n / 1e6:.1f} MB" if n else ""
+
+
+TEMPLATES.env.filters.update(size=size, ago=ago, dur=dur, local=local, fname=fname, folder=folder, fromjson=lambda s: json.loads(s or "{}"))
 
 
 def create_app(settings: Settings, *, start_worker: bool = True) -> FastAPI:
@@ -106,6 +147,10 @@ def create_app(settings: Settings, *, start_worker: bool = True) -> FastAPI:
 
     def back(request: Request, default: str = "/") -> RedirectResponse:
         return RedirectResponse(request.headers.get("referer") or default, status_code=303)
+
+    def cfg(request: Request) -> Settings:
+        """config.toml/env plus the changes made on the settings page."""
+        return settings_store.effective(db(request), request.app.state.settings)
 
     def counts(s) -> dict[TrackStatus, int]:  # noqa: ANN001
         return dict(s.execute(select(Track.status, func.count()).group_by(Track.status)).all())
@@ -221,19 +266,41 @@ def create_app(settings: Settings, *, start_worker: bool = True) -> FastAPI:
                     "failed": [c for c in cands if c.failed],
                     "misses": [c for c in cands if c.reject_reason is not None and not c.failed],
                     "downloads": downloads,
-                    "items": items,
-                    "settings": request.app.state.settings,
+                    "items": [(i, src, embed_url(i, src.kind), json.loads(i.meta or "{}")) for i, src in items],
+                    "settings": cfg(request),
+                    "file_tags": json.loads(t.file_tags or "{}"),
+                    "library_file": s.scalar(select(LibraryFile).where(LibraryFile.path == t.local_path)) if t.local_path else None,
                     "nav": "tracks",
                 },
             )
 
     @app.post("/tracks/{track_id}/pick/{candidate_id}")
     async def pick(request: Request, track_id: int, candidate_id: int) -> RedirectResponse:
-        p = Pipeline(db(request), request.app.state.client, request.app.state.settings)
+        p = Pipeline(db(request), request.app.state.client, cfg(request))
         try:
             await p.download_candidate(track_id, candidate_id)
         except KeyError as e:
             raise HTTPException(404) from e
+        return back(request)
+
+    @app.get("/tracks/{track_id}/audio")
+    def audio(request: Request, track_id: int) -> FileResponse:
+        """The downloaded (or already owned) file, for the browser's player. Supports seeking (Range)."""
+        with db(request).session() as s:
+            t = s.get(Track, track_id)
+            path = Path(t.local_path) if t and t.local_path else None
+        if path is None or not path.is_file() or path.suffix.lower() not in AUDIO_SUFFIXES:
+            raise HTTPException(404)
+        return FileResponse(path, media_type=AUDIO_TYPES.get(path.suffix.lower(), "application/octet-stream"))
+
+    @app.post("/tracks/{track_id}/force")
+    def force(request: Request, track_id: int) -> RedirectResponse:
+        """Download it even though a copy is already in the library."""
+        with db(request).session() as s:
+            t = s.get(Track, track_id)
+            if t:
+                t.force_download, t.status, t.next_attempt_at, t.error, t.attempts = True, TrackStatus.new, None, None, 0
+                t.local_path = None
         return back(request)
 
     @app.post("/tracks/{track_id}/ignore")
@@ -286,11 +353,12 @@ def create_app(settings: Settings, *, start_worker: bool = True) -> FastAPI:
                 s.execute(
                     select(SourceItem.source_id, func.count())
                     .join(Track)
-                    .where(SourceItem.removed_at.is_(None), Track.status == TrackStatus.imported)
+                    .where(SourceItem.removed_at.is_(None), Track.status.in_(HAVE_FILE))
                     .group_by(SourceItem.source_id)
                 ).all()
             )
             rows = s.scalars(select(Source).order_by(Source.id)).all()
+            settings = cfg(request)
             return TEMPLATES.TemplateResponse(
                 request,
                 "sources.html",
@@ -299,7 +367,10 @@ def create_app(settings: Settings, *, start_worker: bool = True) -> FastAPI:
                     "listed": listed,
                     "done": done,
                     "error": error,
-                    "sync_hours": round(request.app.state.settings.worker.sync_interval_min / 60, 1),
+                    "sync_hours": round(settings.worker.sync_interval_min / 60, 1),
+                    "library_dir": settings.library_dir,
+                    "playlist": {r.id: playlists.playlist_path(Path(settings.library_dir), r) for r in rows},
+                    "write_playlists": settings.library.write_playlists,
                     "nav": "sources",
                 },
             )
@@ -325,6 +396,15 @@ def create_app(settings: Settings, *, start_worker: bool = True) -> FastAPI:
                 src.enabled = not src.enabled
         return RedirectResponse("/sources", status_code=303)
 
+    @app.post("/sources/{source_id}/folder")
+    def source_folder(request: Request, source_id: int, folder: Annotated[str, Form()] = "") -> RedirectResponse:
+        """Where this source's downloads go: a subfolder of the library, or an absolute path."""
+        with db(request).session() as s:
+            src = s.get(Source, source_id)
+            if src:
+                src.folder = folder.strip() or None
+        return RedirectResponse("/sources", status_code=303)
+
     @app.post("/sources/{source_id}/delete")
     def delete_source(request: Request, source_id: int) -> RedirectResponse:
         with db(request).session() as s:
@@ -332,6 +412,86 @@ def create_app(settings: Settings, *, start_worker: bool = True) -> FastAPI:
             if src:
                 s.delete(src)
         return RedirectResponse("/sources", status_code=303)
+
+    # ------------------------------------------------------------- settings
+
+    @app.get("/settings", response_class=HTMLResponse)
+    def settings_page(request: Request, saved: bool = False, error: str | None = None) -> HTMLResponse:
+        with db(request).session() as s:
+            files = s.scalar(select(func.count(LibraryFile.id))) or 0
+            by_ext = dict(s.execute(select(LibraryFile.ext, func.count()).group_by(LibraryFile.ext)).all())
+        return TEMPLATES.TemplateResponse(
+            request,
+            "settings.html",
+            {
+                "c": cfg(request),
+                "w": request.app.state.worker,
+                "files": files,
+                "by_ext": sorted(by_ext.items(), key=lambda x: -x[1]),
+                "formats": FORMAT_CHOICES,
+                "saved": saved,
+                "error": error,
+                "nav": "settings",
+            },
+        )
+
+    @app.post("/settings")
+    def save_settings(
+        request: Request,
+        library_dir: Annotated[str, Form()],
+        scan_dirs: Annotated[str, Form()] = "",
+        lossless_formats: Annotated[list[str] | None, Form()] = None,
+        skip_existing: Annotated[bool, Form()] = False,
+        write_playlists: Annotated[bool, Form()] = False,
+        accept_mp3_320: Annotated[bool, Form()] = False,
+        accept_mp3_v0: Annotated[bool, Form()] = False,
+        auto_threshold: Annotated[float, Form()] = 85,
+        review_threshold: Annotated[float, Form()] = 60,
+    ) -> RedirectResponse:
+        lib = Path(library_dir.strip()).expanduser()
+        dirs = [str(Path(x.strip()).expanduser()) for x in scan_dirs.splitlines() if x.strip()]
+        fmts = [f for f in (lossless_formats or []) if f in FORMAT_CHOICES]
+        problem = None
+        if not library_dir.strip():
+            problem = "the download folder can't be empty"
+        elif lib.exists() and not lib.is_dir():
+            problem = f"{lib} is a file, not a folder"
+        elif not fmts and not accept_mp3_320 and not accept_mp3_v0:
+            problem = "accept at least one format"
+        elif not 0 < review_threshold <= auto_threshold <= 100:
+            problem = "thresholds must satisfy 0 < review <= auto <= 100"
+        if problem:
+            return RedirectResponse("/settings?" + urlencode({"error": problem}), status_code=303)
+        lib.mkdir(parents=True, exist_ok=True)
+        settings_store.save(
+            db(request),
+            {
+                "library_dir": str(lib),
+                "library.scan_dirs": dirs,
+                "library.skip_existing": skip_existing,
+                "library.write_playlists": write_playlists,
+                "match.lossless_formats": fmts,
+                "match.accept_mp3_320": accept_mp3_320,
+                "match.accept_mp3_v0": accept_mp3_v0,
+                "match.auto_threshold": auto_threshold,
+                "match.review_threshold": review_threshold,
+            },
+        )
+        request.app.state.worker.scan_requested = True
+        log.info("settings saved")
+        return RedirectResponse("/settings?saved=1", status_code=303)
+
+    @app.post("/library/scan")
+    def library_scan(request: Request) -> RedirectResponse:
+        request.app.state.worker.scan_requested = True
+        log.info("library scan requested")
+        return back(request, "/settings")
+
+    @app.post("/library/playlists")
+    def library_playlists(request: Request) -> RedirectResponse:
+        out = playlists.write_all(db(request), Path(cfg(request).library_dir))
+        log.info("wrote %d playlists", len(out))
+        return back(request, "/sources")
 
     @app.get("/health")
     async def health(request: Request) -> dict:

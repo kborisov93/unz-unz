@@ -22,8 +22,9 @@ from sqlalchemy import delete, func, or_, select
 
 from unz.config import Settings
 from unz.db import Database
-from unz.library import find_download, import_file
-from unz.matcher import Scored, Want, build_queries, rank
+from unz import library_index, playlists
+from unz.library import find_download, folder_for, import_file
+from unz.matcher import Formats, Scored, Want, build_queries, rank
 from unz.models import (
     Candidate,
     Download,
@@ -38,6 +39,8 @@ from unz.slskd import SlskdClient, SlskdError, Transfer
 log = logging.getLogger(__name__)
 
 ACTIVE = (DownloadState.queued, DownloadState.in_progress)
+# statuses where finding the track in the library makes searching/downloading it pointless
+CHECK_LIBRARY = (TrackStatus.new, TrackStatus.not_found, TrackStatus.failed, TrackStatus.needs_review, TrackStatus.matched)
 
 
 class SearchBudgetExhausted(RuntimeError):
@@ -56,6 +59,48 @@ class Pipeline:
         self.db = db
         self.client = client
         self.s = settings
+        self._lib_gen: object = None
+        self._lib_checked: set[int] = set()
+        self.playlists_dirty = False
+
+    # ----------------------------------------------------------------- library
+
+    def mark_in_library(self, track_ids: list[int] | None = None) -> int:
+        """Set tracks that are already in the library (or a scan folder) to in_library.
+
+        Each track is checked once per library change, so calling this every tick is cheap.
+        """
+        if not self.s.library.skip_existing:
+            return 0
+        with self.db.session() as s:
+            gen = library_index.generation(s)
+            if gen != self._lib_gen:
+                self._lib_gen, self._lib_checked = gen, set()
+            if gen[0] == 0:
+                return 0
+            q = select(Track).where(Track.status.in_(CHECK_LIBRARY), Track.force_download.is_(False))
+            if track_ids is not None:
+                q = q.where(Track.id.in_(track_ids))
+            todo = [t for t in s.scalars(q) if t.id not in self._lib_checked]
+            if not todo:
+                return 0
+            matcher = library_index.LibraryMatcher(s)
+            marked = 0
+            for t in todo:
+                self._lib_checked.add(t.id)
+                path = matcher.find(t.artist, t.title, t.mix, t.duration_s)
+                if path:
+                    t.status, t.local_path, t.error = TrackStatus.in_library, path, None
+                    marked += 1
+                    log.info("already in library: %s - %s", t.artist, t.title)
+            if marked:
+                self.playlists_dirty = True
+            return marked
+
+    def write_playlists(self) -> None:
+        if self.s.library.write_playlists:
+            playlists.write_all(self.db, Path(self.s.library_dir))
+        self.playlists_dirty = False
 
     # ------------------------------------------------------------------ search
 
@@ -131,7 +176,7 @@ class Pipeline:
                             files=sum(len(r.files) for r in responses),
                         )
                     )
-                for sc in rank(want, responses, allow_v0=self.s.match.accept_mp3_v0):
+                for sc in rank(want, responses, Formats.from_settings(self.s.match)):
                     key = (sc.response.username, sc.file.filename)
                     if key not in best or sc.score > best[key][0].score:
                         best[key] = (sc, q)
@@ -364,10 +409,12 @@ class Pipeline:
                 t.status, t.error = TrackStatus.downloaded, d.error + f" ({self.s.slskd.downloads_dir})"
                 log.warning("%s: %s", t.title, d.error)
                 return False
-            urls = [i.source_url for i in t.items if i.source_url]
+            items = sorted(t.items, key=lambda i: i.added_at)
+            urls = [i.source_url for i in items if i.source_url]
+            folder = next((i.source.folder for i in items if i.source.folder), None)
             dest = import_file(
                 src,
-                Path(self.s.library_dir),
+                folder_for(Path(self.s.library_dir), folder),
                 artist=t.artist,
                 title=t.title,
                 mix=t.mix,
@@ -376,6 +423,14 @@ class Pipeline:
             )
             d.state, d.finished_at, d.progress, d.slskd_state = DownloadState.succeeded, utcnow(), 100.0, tr.state
             t.status, t.local_path, t.error = TrackStatus.imported, str(dest), None
+            t.soulseek_user, t.soulseek_path, t.imported_at = c.username, c.filename, utcnow()
+            info = library_index.read_audio(dest)
+            if info is not None:
+                t.file_format, t.file_bitrate, t.file_bit_depth = info.codec, info.bitrate, info.bit_depth
+                t.file_sample_rate, t.file_size, t.file_duration_s = info.sample_rate, info.size, info.duration_s
+                t.file_tags = json.dumps(info.tags)
+            library_index.add_file(s, dest)
+            self.playlists_dirty = True
             log.info("imported %s", dest.name)
         return True
 
@@ -383,8 +438,11 @@ class Pipeline:
 
     async def tick(self) -> None:
         """One worker step: progress downloads, start new ones, search one due track."""
+        self.mark_in_library()
         await self.poll_downloads()
         await self.start_downloads()
+        if self.playlists_dirty:
+            self.write_playlists()
         wait = self.seconds_until_search_allowed()
         if wait == 0:
             ids = self.due_track_ids(limit=1)

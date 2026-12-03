@@ -18,4 +18,4 @@ services:
       SLSKD_REMOTE_CONFIGURATION: "true"
     volumes:
       - ./data/slskd:/app            # slskd state; downloads land in ./data/slskd/downloads
-      - ./data/library:/music:ro     # the imported library is shared back to the network
+      - ${UNZ_LIBRARY_DIR:-./data/library}:/music:ro     # the imported library is shared back to the network

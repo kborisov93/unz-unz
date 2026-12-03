@@ -30,6 +30,7 @@ class SoundCloudFetcher:
                         uploader=e.get("uploader"),
                         duration_s=e.get("duration"),
                         resolved=ext_id in known_ids or bool(e.get("uploader")),
+                        meta={} if ext_id in known_ids else ytdlp.pick_meta(e, platform="soundcloud", soundcloud_id=ext_id),
                     )
                 )
                 continue
@@ -43,6 +44,7 @@ class SoundCloudFetcher:
                     artist_hint=d.get("artist") or ", ".join(d.get("artists") or []) or None,
                     duration_s=d.get("duration"),
                     artwork_url=ytdlp.best_thumbnail(d),
+                    meta=ytdlp.pick_meta(d, platform="soundcloud", soundcloud_id=ext_id),
                 )
             )
         return FetchResult(name=info.get("title"), items=items)

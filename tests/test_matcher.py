@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from unz.matcher import Want, build_queries, rank, score_file
+from unz.matcher import Formats, Want, build_queries, rank, score_file
 from unz.slskd import SearchFile, SearchResponse
 
 # Synthetic slskd search responses (invented artists) that mimic real share naming.
@@ -50,7 +50,7 @@ def test_low_quality_and_other_formats_rejected():
     reasons = {s.reject for s in rank(Want("Kesta", "Lowfield", None, 383), load("kesta_lowfield")) if not s.ok}
     assert any("below 320" in r for r in reasons)
     assert any("opus" in r for r in reasons)
-    assert any("m4a" in r for r in reasons)
+    assert any("aac" in r for r in reasons)  # .m4a at AAC bitrates
     assert not any("jpg" in (r or "") for r in reasons)  # non-audio files are skipped entirely
 
 
@@ -92,11 +92,33 @@ def test_mp3_320_and_lossless_formats_accepted_and_ranked():
     assert flac.ok and mp3.ok and flac.score > mp3.score
 
 
+def lossless(name: str, **kw) -> SearchFile:
+    return SearchFile(filename=f"x\\Artist - Song.{name}", size=1, length=300, **kw)
+
+
+def test_all_accepted_lossless_formats_score_the_same():
+    want = Want("Artist", "Song", None, 300)
+    files = [lossless("flac", bit_depth=16), lossless("aiff"), lossless("aif"), lossless("wav"),
+             lossless("m4a", bit_depth=16), lossless("m4a", bit_rate=900)]
+    scores = {score_file(want, peer(), f).score for f in files}
+    assert len(scores) == 1 and scores.pop() > 0
+
+
+def test_aac_m4a_ape_and_lossless_only():
+    want = Want("Artist", "Song", None, 300)
+    assert "aac" in score_file(want, peer(), lossless("m4a", bit_rate=256)).reject
+    assert "not in the accepted" in score_file(want, peer(), lossless("ape")).reject
+    assert score_file(want, peer(), lossless("ape"), Formats(lossless=frozenset({"flac", "ape"}))).ok
+    only_flac = Formats(lossless=frozenset({"flac"}), mp3_320=False)
+    assert not score_file(want, peer(), lossless("wav"), only_flac).ok
+    assert "lossless only" in score_file(want, peer(), SearchFile(filename="x\\Artist - Song.mp3", size=1, bit_rate=320, length=300), only_flac).reject
+
+
 def test_v0_only_when_enabled():
     f = SearchFile(filename="x\\Artist - Song.mp3", size=1, bit_rate=280, is_variable_bit_rate=True, length=300)
     want = Want("Artist", "Song", None, 300)
     assert not score_file(want, peer(), f).ok
-    assert score_file(want, peer(), f, allow_v0=True).ok
+    assert score_file(want, peer(), f, Formats(mp3_v0=True)).ok
 
 
 def test_label_in_parentheses_does_not_block_match():

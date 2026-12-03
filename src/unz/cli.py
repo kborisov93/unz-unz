@@ -13,7 +13,10 @@ from rich.markup import escape
 from rich.table import Table
 from sqlalchemy import func, select
 
-from unz.config import get_settings
+from pathlib import Path
+
+from unz import library_index, playlists, settings_store
+from unz.config import Settings, get_settings
 from unz.db import Database
 from unz.models import Candidate, Download, DownloadState, Source, SourceItem, Track, TrackStatus
 from unz.pipeline import Pipeline, SearchBudgetExhausted
@@ -53,6 +56,11 @@ def _client() -> SlskdClient:
 
 def _db() -> Database:
     return Database(get_settings().db_path)
+
+
+def _settings() -> Settings:
+    """config.toml/env plus the changes made on the dashboard's settings page."""
+    return settings_store.effective(_db(), get_settings())
 
 
 def _fail(msg: str) -> typer.Exit:
@@ -240,12 +248,14 @@ def search(
     track: Annotated[list[int] | None, typer.Option("--track", "-t", help="Search these track ids")] = None,
 ) -> None:
     """Search Soulseek for tracks that are due (new, or not found and due for a retry)."""
-    settings = get_settings()
+    settings = _settings()
     db = _db()
 
     async def go() -> None:
         async with _client() as c:
             p = Pipeline(db, c, settings)
+            if n := p.mark_in_library(track or None):
+                console.print(f"{n} track(s) already in the library, skipped (see: unz tracks --status in_library)")
             ids = track or p.due_track_ids(limit=limit)
             if not ids:
                 console.print("Nothing to search.")
@@ -269,12 +279,13 @@ def search(
 @app.command()
 def download(wait: Annotated[bool, typer.Option(help="Keep polling until active downloads finish")] = True) -> None:
     """Start downloads for matched tracks and follow them."""
-    settings = get_settings()
+    settings = _settings()
     db = _db()
 
     async def go() -> None:
         async with _client() as c:
             p = Pipeline(db, c, settings)
+            p.mark_in_library()
             started = await p.start_downloads()
             console.print(f"Started {started} download(s).")
             if not wait:
@@ -298,6 +309,8 @@ def download(wait: Annotated[bool, typer.Option(help="Keep polling until active 
                     )
                     await asyncio.sleep(3)
             console.print("No active downloads.")
+            if p.playlists_dirty:
+                p.write_playlists()
 
     _run(go())
 
@@ -314,6 +327,36 @@ def run(
 
     console.print(f"Dashboard on [bold]http://{host}:{port}[/]")
     uvicorn.run(create_app(get_settings()), host=host, port=port, log_level="warning")
+
+
+# --- library ---------------------------------------------------------------
+
+
+@app.command()
+def scan() -> None:
+    """Index the library and the extra scan folders, then mark tracks you already have."""
+    settings = _settings()
+    db = _db()
+    dirs = settings.library.dirs(settings.library_dir)
+    with console.status("Scanning " + ", ".join(str(d) for d in dirs) + "…"):
+        res = library_index.scan(db, dirs)
+    console.print(f"{res.files} audio files: {res.added} new, {res.updated} changed, {res.removed} gone")
+    for d in res.missing_dirs:
+        console.print(f"[yellow]folder not found: {escape(d)}[/]")
+
+    class _NoClient:  # marking needs no slskd
+        pass
+
+    n = Pipeline(db, _NoClient(), settings).mark_in_library()  # type: ignore[arg-type]
+    console.print(f"{n} wanted track(s) are already in the library" + (" (now: in_library)" if n else ""))
+
+
+@app.command("playlists")
+def write_playlists() -> None:
+    """Write one .m3u8 per source into <library>/_playlists, in the source's order."""
+    settings = _settings()
+    for path, n in playlists.write_all(_db(), Path(settings.library_dir)):
+        console.print(f"{n:4} tracks  {escape(str(path))}")
 
 
 # --- tracks ----------------------------------------------------------------
@@ -384,7 +427,7 @@ def candidates(
 @app.command()
 def pick(track_id: int, candidate_id: int) -> None:
     """Download a specific candidate for a track (e.g. after review)."""
-    settings = get_settings()
+    settings = _settings()
     db = _db()
 
     async def go() -> bool:

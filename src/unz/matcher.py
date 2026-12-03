@@ -1,7 +1,7 @@
 """Build Soulseek queries for a track and score the files that come back.
 
 Scores run 0-100. A file is rejected outright (score 0, with a reason) when:
-- its format is below the quality floor (FLAC/lossless, else MP3 >= 320 kbps);
+- its format is below the quality floor (an accepted lossless format, else MP3 >= 320 kbps);
 - its title does not match;
 - the mix differs (we want "X (Y Remix)", not the original or another remix);
 - its length is far from the source's.
@@ -18,8 +18,9 @@ from rapidfuzz import fuzz
 from unz.normalize import FEAT_RE, MIX_RE, fold
 from unz.slskd import SearchFile, SearchResponse
 
-LOSSLESS = {"flac": 1.0, "aiff": 0.95, "aif": 0.95, "wav": 0.9, "alac": 0.9}
-AUDIO = {*LOSSLESS, "mp3", "m4a", "aac", "ogg", "opus", "wma", "ape", "wv"}
+LOSSLESS_EXTS = {"flac", "aiff", "aif", "wav", "alac", "ape", "wv"}
+AUDIO = {*LOSSLESS_EXTS, "mp3", "m4a", "aac", "ogg", "opus", "wma"}
+ALAC_MIN_KBPS = 500  # .m4a holds either AAC (<= ~320 kbps) or ALAC (lossless, usually 700+)
 MP3_MIN_KBPS = 315  # 320 CBR, allowing for slightly-off reporting
 NEUTRAL_MIX = re.compile(r"\b(?:original|extended|club|main|album|full\s*length)\s*(?:mix|version|edit)?\b", re.I)
 SOFT_MIX = re.compile(r"\b(?:radio\s+edit|short\s+edit|clean)\b", re.I)
@@ -27,6 +28,28 @@ UNKNOWN_ARTISTS = {"unknown artist", "unknown", "va", "various artists", "variou
 LEADING_NUM = re.compile(r"^(?:[a-d]?\d{1,4}|cd\d+)[\s._-]+", re.I)
 DURATION_REJECT_S = 20
 BRACKETS_RE = re.compile(r"\s*[\(\[][^)\]]*[\)\]]")
+
+
+@dataclass(frozen=True)
+class Formats:
+    """Which files are good enough. All accepted lossless formats score the same."""
+
+    lossless: frozenset[str] = frozenset({"flac", "aiff", "wav", "alac"})
+    mp3_320: bool = True
+    mp3_v0: bool = False
+
+    @classmethod
+    def from_settings(cls, m) -> Formats:  # noqa: ANN001  (MatchSettings)
+        return cls(frozenset(x.lower().lstrip(".") for x in m.lossless_formats), m.accept_mp3_320, m.accept_mp3_v0)
+
+
+def format_name(f: SearchFile, ext: str) -> str:
+    """Codec name: the extension, except .m4a/.aif which are told apart / folded together."""
+    if ext == "aif":
+        return "aiff"
+    if ext == "m4a":
+        return "alac" if f.bit_depth or (f.bit_rate or 0) >= ALAC_MIN_KBPS else "aac"
+    return ext
 
 
 @dataclass
@@ -94,16 +117,21 @@ def build_queries(want: Want, override: str | None = None) -> list[str]:
     return out
 
 
-def _format_score(f: SearchFile, ext: str, allow_v0: bool = False) -> tuple[float, str | None]:
-    if ext in LOSSLESS:
-        return LOSSLESS[ext], None
-    if ext == "mp3":
-        if (f.bit_rate or 0) >= MP3_MIN_KBPS and not f.is_variable_bit_rate:
+def _format_score(f: SearchFile, ext: str, formats: Formats) -> tuple[float, str | None]:
+    codec = format_name(f, ext)
+    if codec in formats.lossless:
+        return 1.0, None
+    if codec in LOSSLESS_EXTS:
+        return 0.0, f"{codec} is not in the accepted lossless formats"
+    if codec == "mp3":
+        if formats.mp3_320 and (f.bit_rate or 0) >= MP3_MIN_KBPS and not f.is_variable_bit_rate:
             return 0.8, None
-        if allow_v0 and (f.bit_rate or 0) >= 240 and f.is_variable_bit_rate:  # V0
+        if formats.mp3_v0 and (f.bit_rate or 0) >= 240 and f.is_variable_bit_rate:  # V0
             return 0.7, None
+        if not formats.mp3_320 and not formats.mp3_v0:
+            return 0.0, "mp3 not accepted (lossless only)"
         return 0.0, f"mp3 {f.bit_rate or '?'} kbps is below 320"
-    return 0.0, f"{ext or 'unknown'} format not accepted"
+    return 0.0, f"{codec or 'unknown'} format not accepted"
 
 
 def _peer_score(r: SearchResponse) -> float:
@@ -129,7 +157,7 @@ def _mix_check(want: Want, name: str) -> tuple[float, str | None]:
     return 1.0, None
 
 
-def score_file(want: Want, r: SearchResponse, f: SearchFile, allow_v0: bool = False) -> Scored:
+def score_file(want: Want, r: SearchResponse, f: SearchFile, formats: Formats = Formats()) -> Scored:
     ext = file_ext(f)
     path = f.filename.replace("\\", "/")
     parts = path.split("/")
@@ -142,7 +170,7 @@ def score_file(want: Want, r: SearchResponse, f: SearchFile, allow_v0: bool = Fa
     def reject(reason: str) -> Scored:
         return Scored(r, f, ext, 0.0, reason, detail)
 
-    fmt, why = _format_score(f, ext, allow_v0)
+    fmt, why = _format_score(f, ext, formats)
     detail["format"] = round(fmt, 2)
     if why:
         return reject(why)
@@ -187,8 +215,8 @@ def score_file(want: Want, r: SearchResponse, f: SearchFile, allow_v0: bool = Fa
     return Scored(r, f, ext, round(score, 1), None, detail)
 
 
-def rank(want: Want, responses: list[SearchResponse], allow_v0: bool = False) -> list[Scored]:
+def rank(want: Want, responses: list[SearchResponse], formats: Formats = Formats()) -> list[Scored]:
     """All audio files, best first; rejected ones at the end with their reason."""
-    out = [score_file(want, r, f, allow_v0) for r in responses for f in r.files if file_ext(f) in AUDIO]
+    out = [score_file(want, r, f, formats) for r in responses for f in r.files if file_ext(f) in AUDIO]
     out.sort(key=lambda s: (s.ok, s.score), reverse=True)
     return out

@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}Settings · unz{% endblock %}
+{% block body %}
+<h1>Settings</h1>
+{% if saved %}<div class="panel ok" style="margin-bottom: 16px">Saved. The worker uses the new settings from its next step, and rescans the library.</div>{% endif %}
+{% if error %}<div class="panel err" style="margin-bottom: 16px">{{ error }}</div>{% endif %}
+
+<form method="post" action="/settings">
+<div class="grid">
+  <div class="panel">
+    <h2 style="margin-top: 0">Library</h2>
+    <p class="dim small">Download folder: finished tracks go here as <span class="mono">Artist - Title (Mix).ext</span>, or in a source's own folder (set on the Sources page).</p>
+    <input type="text" name="library_dir" value="{{ c.library_dir }}" required style="width: 100%" class="mono">
+    <p class="dim small">Also look for tracks you already have in these folders, one per line (e.g. your Rekordbox collection, <span class="mono">/mnt/c/Users/&lt;you&gt;/Music</span>):</p>
+    <textarea name="scan_dirs" rows="4">{{ c.library.scan_dirs | join('\n') }}</textarea>
+    <p>
+      <label class="check"><input type="checkbox" name="skip_existing" value="true" {{ 'checked' if c.library.skip_existing }}> Skip tracks I already have</label>
+      <label class="check"><input type="checkbox" name="write_playlists" value="true" {{ 'checked' if c.library.write_playlists }}> Write a playlist per source</label>
+    </p>
+    <p class="dim small">
+      Indexed: <b>{{ files }}</b> audio files{% if by_ext %} ({% for e, n in by_ext %}{{ n }} {{ e }}{{ ', ' if not loop.last }}{% endfor %}){% endif %}.
+      Last scan {{ w.last_scan | ago }}; rescanned every {{ c.library.rescan_min }} min.
+    </p>
+  </div>
+
+  <div class="panel">
+    <h2 style="margin-top: 0">Quality</h2>
+    <p class="dim small">Lossless formats to accept. They all count the same; Rekordbox can't play APE or WavPack.</p>
+    <p>{% for f in formats %}<label class="check"><input type="checkbox" name="lossless_formats" value="{{ f }}" {{ 'checked' if f in c.match.lossless_formats }}> {{ f | upper }}</label>{% endfor %}</p>
+    <p class="dim small">When there is no lossless copy:</p>
+    <p>
+      <label class="check"><input type="checkbox" name="accept_mp3_320" value="true" {{ 'checked' if c.match.accept_mp3_320 }}> MP3 320 kbps</label>
+      <label class="check"><input type="checkbox" name="accept_mp3_v0" value="true" {{ 'checked' if c.match.accept_mp3_v0 }}> MP3 V0 (~245-290 kbps VBR)</label>
+    </p>
+    <p class="dim small">Match scores: download automatically from, and ask for review from:</p>
+    <p class="row">
+      <label class="check">auto <input type="number" name="auto_threshold" min="1" max="100" step="1" value="{{ c.match.auto_threshold | int }}"></label>
+      <label class="check">review <input type="number" name="review_threshold" min="1" max="100" step="1" value="{{ c.match.review_threshold | int }}"></label>
+    </p>
+  </div>
+</div>
+<p><button class="primary">Save</button></p>
+</form>
+
+<form class="inline" method="post" action="/library/scan"><button>Rescan library now</button></form>
+<p class="dim small">These settings are kept in the database and override <span class="mono">config.toml</span>.
+slskd shares the folder set by <span class="mono">UNZ_LIBRARY_DIR</span> in <span class="mono">.env</span> (docker-compose); update it there too if you move the library.</p>
+{% endblock %}
