@@ -7,9 +7,18 @@ library_dir = "data/library"   # download folder; per-source subfolders are set 
 
 [slskd]
 url = "http://localhost:5030"
-# api_key comes from UNZ_SLSKD__API_KEY in .env (shared with slskd)
-# where slskd's /app/downloads is visible on this machine
+# auto: use the slskd at `url` if one runs (e.g. Docker), else download and run it in the background
+# managed: always run it ourselves; external: never
+mode = "auto"
+listen_port = 2234      # Soulseek port for the built-in slskd (Docker: SLSKD_SLSK_LISTEN_PORT)
+# api_key: generated for the built-in slskd; for Docker it comes from UNZ_SLSKD__API_KEY in .env
+# where slskd's downloads folder is visible on this machine
 downloads_dir = "data/slskd/downloads"
+
+# The built-in slskd's Soulseek account is entered on the dashboard's setup page.
+# [soulseek]
+# username = ""
+# password = ""
 
 [search]
 timeout_s = 15          # how long slskd collects responses per search
@@ -39,6 +48,9 @@ rescan_min = 60
 
 [worker]
 sync_interval_min = 360 # re-read sources every 6 hours
+# the dashboard's / `unz pause` switches; set here to start paused
+# sync_paused = false
+# downloads_paused = false
 
 [bandcamp]
 # bandcamp.com shows scripts a bot challenge, so unz reuses your browser's cookies.

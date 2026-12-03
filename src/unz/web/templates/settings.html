@@ -39,6 +39,19 @@
     </p>
   </div>
 </div>
+<div class="grid" style="margin-top: 16px">
+  <div class="panel">
+    <h2 style="margin-top: 0">Bandcamp</h2>
+    <p class="dim small">Bandcamp blocks scripts, so unz borrows the login cookies of a browser where you've opened your wishlist.
+    Firefox works best (Chrome encrypts its cookies). Leave empty if you don't use Bandcamp.</p>
+    <input type="text" name="bandcamp_browser" value="{{ c.bandcamp.cookies_from_browser or '' }}" placeholder="firefox" class="mono" style="width: 100%">
+    <p class="dim small">A browser name (<span class="mono">firefox</span>, <span class="mono">chrome</span>, <span class="mono">edge</span>, <span class="mono">safari</span>…), or <span class="mono">firefox:/path/to/profile</span>.</p>
+  </div>
+  <div class="panel">
+    <h2 style="margin-top: 0">Soulseek</h2>
+    <p class="dim small">{% if c.soulseek.username %}Account: <b>{{ c.soulseek.username }}</b>. {% endif %}<a href="/setup">Change the account</a>.</p>
+  </div>
+</div>
 <p><button class="primary">Save</button></p>
 </form>
 

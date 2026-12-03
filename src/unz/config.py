@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel
 from pydantic_settings import (
@@ -21,8 +22,22 @@ def config_path() -> Path:
 
 class SlskdSettings(BaseModel):
     url: str = "http://localhost:5030"
-    api_key: str = ""
+    api_key: str = ""  # generated on first start when unz runs slskd itself
     downloads_dir: Path = Path("data/slskd/downloads")
+    # auto: use the slskd at `url` if one is running (e.g. Docker), else download and run it ourselves
+    # managed: always run it ourselves; external: never (it must already be running)
+    mode: Literal["auto", "managed", "external"] = "auto"
+    app_dir: Path = Path("data/slskd")  # the managed slskd's state; downloads land in <app_dir>/downloads
+    version: str = "0.26.2"  # slskd release the managed mode downloads
+    listen_port: int = 2234  # Soulseek port peers connect to; avoid Windows-reserved 50000-50459
+    web_password: str = ""  # managed slskd's own web UI (user "slskd"); generated
+
+
+class SoulseekSettings(BaseModel):
+    """The Soulseek account the managed slskd logs in with (a free name is registered on first login)."""
+
+    username: str = ""
+    password: str = ""
 
 
 class SearchSettings(BaseModel):
@@ -55,6 +70,8 @@ class DownloadSettings(BaseModel):
 class WorkerSettings(BaseModel):
     sync_interval_min: int = 360  # re-read sources every N minutes
     tick_s: float = 10  # how often the worker checks downloads / starts work
+    sync_paused: bool = False  # stop re-reading sources ("Sync now" still works)
+    downloads_paused: bool = False  # no new searches or downloads (running ones still finish and import)
 
 
 class LibrarySettings(BaseModel):
@@ -85,6 +102,7 @@ class Settings(BaseSettings):
     db_path: Path = Path("data/unz.db")
     library_dir: Path = Path("data/library")
     slskd: SlskdSettings = SlskdSettings()
+    soulseek: SoulseekSettings = SoulseekSettings()
     search: SearchSettings = SearchSettings()
     match: MatchSettings = MatchSettings()
     download: DownloadSettings = DownloadSettings()

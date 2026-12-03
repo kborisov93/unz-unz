@@ -125,3 +125,54 @@ def test_source_folder(client):
     with client.db.session() as s:
         assert s.get(Source, sid).folder == "Warmups"
     assert "Warmups" in client.get("/sources").text
+
+
+def test_setup_page_saves_account_and_restarts(client, tmp_path):
+    class FakeManager:
+        status, message, warning, progress, ready, managed = "needs_setup", "", "", 0.0, False, True
+        restarts = 0
+
+        async def restart(self):
+            FakeManager.restarts += 1
+
+    client.app.state.manager = FakeManager()
+    r = client.get("/", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/setup"
+    assert "enter your Soulseek account" in client.get("/slskd/status").text
+    assert str(tmp_path / "lib") in client.get("/setup").text  # a chosen folder is kept
+
+    lib = tmp_path / "Music" / "unz"
+    r = client.post("/setup", data={"username": "someone", "password": "pw", "library_dir": str(lib)})
+    assert r.status_code == 200 and lib.is_dir() and FakeManager.restarts == 1
+    from unz.settings_store import effective
+
+    eff = effective(client.db, client.app.state.settings)
+    assert (eff.soulseek.username, eff.soulseek.password, eff.library_dir) == ("someone", "pw", lib)
+    client.post("/setup", data={"username": "someone", "password": ""})  # empty password keeps the saved one
+    assert effective(client.db, client.app.state.settings).soulseek.password == "pw"
+
+    client.app.state.manager.status, client.app.state.manager.ready = "running", True
+    assert client.get("/slskd/status").text.strip() == ""
+
+
+def test_pause_sync_and_downloads_are_separate_and_kept(client):
+    from unz.settings_store import effective
+
+    client.post("/worker/pause?what=sync")
+    w = effective(client.db, client.app.state.settings).worker
+    assert w.sync_paused and not w.downloads_paused and client.app.state.worker.sync_paused
+    client.app.state.worker.running = True
+    live = client.get("/live").text
+    assert "syncing paused" in live and "Resume syncing" in live and "Pause downloading" in live
+    assert "Syncing is paused for all sources" in client.get("/sources").text
+    client.post("/worker/pause?what=downloads")
+    client.post("/worker/pause?what=sync")
+    w = effective(client.db, client.app.state.settings).worker
+    assert not w.sync_paused and w.downloads_paused
+    assert client.post("/worker/pause?what=bogus").status_code == 400
+
+    with client.db.session() as s:
+        sid = s.query(Source).one().id
+    client.post(f"/sources/{sid}/toggle")
+    page = client.get("/sources").text
+    assert "Resume sync" in page and "paused" in page

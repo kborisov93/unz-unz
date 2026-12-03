@@ -25,8 +25,8 @@ class SyncResult:
     unresolved: int = 0  # new items whose details could not be fetched; retried next sync
 
 
-def sync_source(session: Session, source: Source, fetcher: Fetcher | None = None) -> SyncResult:
-    fetcher = fetcher or get_fetcher(source.kind)
+def sync_source(session: Session, source: Source, fetcher: Fetcher | None = None, settings=None) -> SyncResult:  # noqa: ANN001
+    fetcher = fetcher or get_fetcher(source.kind, settings.bandcamp if settings is not None else None)
     existing = {i.external_id: i for i in source.items}
     # items synced before metadata was kept are fetched in full once more, to fill it in
     fetched = fetcher.fetch(source.url, {k for k, i in existing.items() if i.meta is not None})
@@ -100,7 +100,7 @@ class SourceOutcome:
     error: str | None = None
 
 
-def sync_all(db, source_id: int | None = None) -> list[SourceOutcome]:  # noqa: ANN001
+def sync_all(db, source_id: int | None = None, settings=None) -> list[SourceOutcome]:  # noqa: ANN001
     """Sync every enabled source (or one), each in its own transaction."""
     from unz.sources import SourceError
 
@@ -115,7 +115,7 @@ def sync_all(db, source_id: int | None = None) -> list[SourceOutcome]:  # noqa: 
             src = s.get(Source, sid)
             label = src.name or src.url
             try:
-                res = sync_source(s, src)
+                res = sync_source(s, src, settings=settings)
                 out.append(SourceOutcome(sid, res.source, result=res))
             except SourceError as e:
                 s.rollback()

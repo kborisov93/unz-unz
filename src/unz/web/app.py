@@ -34,6 +34,7 @@ from unz.models import (
 )
 from unz.pipeline import Pipeline
 from unz.slskd import SlskdClient, SlskdError
+from unz.slskd_manager import SlskdManager
 from unz.sources import SourceError, detect_kind
 from unz.worker import ActivityHandler, WorkerState, run_worker
 
@@ -125,19 +126,31 @@ def create_app(settings: Settings, *, start_worker: bool = True) -> FastAPI:
         app.state.settings = settings
         app.state.db = Database(settings.db_path)
         app.state.worker = WorkerState()
-        app.state.client = SlskdClient(settings.slskd.url, settings.slskd.api_key)
+        app.state.client = None
+        app.state.manager = manager = SlskdManager(app.state.db, settings) if start_worker else None
         handler = ActivityHandler(app.state.worker)
         logging.getLogger("unz").addHandler(handler)
         logging.getLogger("unz").setLevel(logging.INFO)
         stop = asyncio.Event()
-        task = asyncio.create_task(run_worker(settings, app.state.db, app.state.worker, stop)) if start_worker else None
+        tasks = []
+        if manager is not None:
+            app.state.manager_task = asyncio.create_task(manager.run())  # may download slskd first: don't wait
+            tasks.append(app.state.manager_task)
+        if start_worker:
+            ready = (lambda: manager.ready) if manager is not None else (lambda: True)
+            worker = asyncio.create_task(run_worker(settings, app.state.db, app.state.worker, stop, ready))
         try:
             yield
         finally:
             stop.set()
-            if task:
-                await asyncio.wait_for(task, timeout=30)
-            await app.state.client.aclose()
+            if start_worker:
+                await asyncio.wait_for(worker, timeout=30)
+            for t in tasks:
+                t.cancel()
+            if manager is not None:
+                await manager.stop()
+            if app.state.client is not None:
+                await app.state.client.aclose()
             logging.getLogger("unz").removeHandler(handler)
 
     app = FastAPI(title="unz", lifespan=lifespan)
@@ -152,6 +165,24 @@ def create_app(settings: Settings, *, start_worker: bool = True) -> FastAPI:
         """config.toml/env plus the changes made on the settings page."""
         return settings_store.effective(db(request), request.app.state.settings)
 
+    async def client(request: Request) -> SlskdClient:
+        """A client for the current slskd address and key (the key may be generated after startup)."""
+        s = cfg(request)
+        c = request.app.state.client
+        if c is None or (c.base_url, c.api_key) != (s.slskd.url, s.slskd.api_key):
+            if c is not None:
+                await c.aclose()
+            c = request.app.state.client = SlskdClient(s.slskd.url, s.slskd.api_key)
+        return c
+
+    def manager(request: Request) -> SlskdManager | None:
+        return getattr(request.app.state, "manager", None)
+
+    def restart_slskd(request: Request) -> None:
+        m = manager(request)
+        if m is not None:
+            request.app.state.manager_task = asyncio.create_task(m.restart())
+
     def counts(s) -> dict[TrackStatus, int]:  # noqa: ANN001
         return dict(s.execute(select(Track.status, func.count()).group_by(Track.status)).all())
 
@@ -159,6 +190,9 @@ def create_app(settings: Settings, *, start_worker: bool = True) -> FastAPI:
 
     @app.get("/", response_class=HTMLResponse)
     def index(request: Request) -> HTMLResponse:
+        m = manager(request)
+        if m is not None and m.status == "needs_setup":
+            return RedirectResponse("/setup", status_code=303)
         with db(request).session() as s:
             c = counts(s)
             review = s.scalars(
@@ -198,10 +232,15 @@ def create_app(settings: Settings, *, start_worker: bool = True) -> FastAPI:
             )
 
     @app.post("/worker/pause")
-    def worker_pause(request: Request) -> RedirectResponse:
-        w: WorkerState = request.app.state.worker
-        w.paused = not w.paused
-        log.info("worker %s", "paused" if w.paused else "resumed")
+    def worker_pause(request: Request, what: str = "downloads") -> RedirectResponse:
+        """Toggle a pause (what = downloads | sync); remembered across restarts."""
+        if what not in ("downloads", "sync"):
+            raise HTTPException(400)
+        key = f"{what}_paused"
+        paused = not getattr(cfg(request).worker, key)
+        settings_store.save(db(request), {f"worker.{key}": paused})
+        setattr(request.app.state.worker, "paused" if what == "downloads" else "sync_paused", paused)
+        log.info("%s %s", "syncing sources" if what == "sync" else "searching and downloading", "paused" if paused else "resumed")
         return back(request)
 
     @app.post("/worker/sync")
@@ -276,7 +315,7 @@ def create_app(settings: Settings, *, start_worker: bool = True) -> FastAPI:
 
     @app.post("/tracks/{track_id}/pick/{candidate_id}")
     async def pick(request: Request, track_id: int, candidate_id: int) -> RedirectResponse:
-        p = Pipeline(db(request), request.app.state.client, cfg(request))
+        p = Pipeline(db(request), await client(request), cfg(request))
         try:
             await p.download_candidate(track_id, candidate_id)
         except KeyError as e:
@@ -371,6 +410,7 @@ def create_app(settings: Settings, *, start_worker: bool = True) -> FastAPI:
                     "library_dir": settings.library_dir,
                     "playlist": {r.id: playlists.playlist_path(Path(settings.library_dir), r) for r in rows},
                     "write_playlists": settings.library.write_playlists,
+                    "sync_paused": settings.worker.sync_paused,
                     "nav": "sources",
                 },
             )
@@ -436,7 +476,7 @@ def create_app(settings: Settings, *, start_worker: bool = True) -> FastAPI:
         )
 
     @app.post("/settings")
-    def save_settings(
+    async def save_settings(
         request: Request,
         library_dir: Annotated[str, Form()],
         scan_dirs: Annotated[str, Form()] = "",
@@ -447,7 +487,9 @@ def create_app(settings: Settings, *, start_worker: bool = True) -> FastAPI:
         accept_mp3_v0: Annotated[bool, Form()] = False,
         auto_threshold: Annotated[float, Form()] = 85,
         review_threshold: Annotated[float, Form()] = 60,
+        bandcamp_browser: Annotated[str, Form()] = "",
     ) -> RedirectResponse:
+        before = cfg(request)
         lib = Path(library_dir.strip()).expanduser()
         dirs = [str(Path(x.strip()).expanduser()) for x in scan_dirs.splitlines() if x.strip()]
         fmts = [f for f in (lossless_formats or []) if f in FORMAT_CHOICES]
@@ -475,11 +517,53 @@ def create_app(settings: Settings, *, start_worker: bool = True) -> FastAPI:
                 "match.accept_mp3_v0": accept_mp3_v0,
                 "match.auto_threshold": auto_threshold,
                 "match.review_threshold": review_threshold,
+                "bandcamp.cookies_from_browser": bandcamp_browser.strip() or None,
             },
         )
+        if str(lib) != str(before.library_dir):
+            restart_slskd(request)  # the managed slskd shares the library folder
         request.app.state.worker.scan_requested = True
         log.info("settings saved")
         return RedirectResponse("/settings?saved=1", status_code=303)
+
+    @app.get("/slskd/status", response_class=HTMLResponse)
+    def slskd_status(request: Request) -> HTMLResponse:
+        """Banner partial: empty while the Soulseek client is fine."""
+        return TEMPLATES.TemplateResponse(request, "_slskd.html", {"m": manager(request)})
+
+    @app.get("/setup", response_class=HTMLResponse)
+    def setup_page(request: Request, error: str | None = None) -> HTMLResponse:
+        c = cfg(request)
+        lib = c.library_dir
+        if str(lib) == "data/library":  # the built-in default: suggest the user's Music folder instead
+            lib = Path.home() / "Music" / "unz-unz"
+        return TEMPLATES.TemplateResponse(
+            request, "setup.html", {"c": c, "lib": lib, "m": manager(request), "error": error, "nav": "setup"}
+        )
+
+    @app.post("/setup")
+    async def setup_save(
+        request: Request,
+        username: Annotated[str, Form()],
+        password: Annotated[str, Form()] = "",
+        library_dir: Annotated[str, Form()] = "",
+    ) -> RedirectResponse:
+        c = cfg(request)
+        username = username.strip()
+        password = password or c.soulseek.password  # blank keeps the saved one
+        if not username or not password:
+            return RedirectResponse("/setup?" + urlencode({"error": "enter a username and a password"}), status_code=303)
+        values: dict = {"soulseek.username": username, "soulseek.password": password}
+        if library_dir.strip():
+            lib = Path(library_dir.strip()).expanduser()
+            if lib.exists() and not lib.is_dir():
+                return RedirectResponse("/setup?" + urlencode({"error": f"{lib} is a file, not a folder"}), status_code=303)
+            lib.mkdir(parents=True, exist_ok=True)
+            values["library_dir"] = str(lib)
+        settings_store.save(db(request), values)
+        restart_slskd(request)
+        log.info("Soulseek account saved; (re)starting the Soulseek client")
+        return RedirectResponse("/", status_code=303)
 
     @app.post("/library/scan")
     def library_scan(request: Request) -> RedirectResponse:
@@ -496,10 +580,15 @@ def create_app(settings: Settings, *, start_worker: bool = True) -> FastAPI:
     @app.get("/health")
     async def health(request: Request) -> dict:
         try:
-            info = await request.app.state.client.application()
+            info = await (await client(request)).application()
             logged_in = (info.get("server") or {}).get("isLoggedIn", False)
         except SlskdError as e:
             return {"slskd": str(e), "worker": request.app.state.worker.running}
-        return {"slskd": "logged in" if logged_in else "not logged in", "worker": request.app.state.worker.running}
+        m = manager(request)
+        return {
+            "slskd": "logged in" if logged_in else "not logged in",
+            "managed": m.status if m else None,
+            "worker": request.app.state.worker.running,
+        }
 
     return app

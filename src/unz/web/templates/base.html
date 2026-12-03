@@ -65,12 +65,15 @@
   label.check { display: inline-flex; gap: 6px; align-items: center; margin-right: 14px; }
   dl.kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0; }
   dl.kv dt { color: var(--dim); } dl.kv dd { margin: 0; overflow-wrap: anywhere; }
-  .embed iframe { width: 100%; border: 0; border-radius: 6px; background: #000; }
   button.play { width: 28px; padding: 2px 0; }
   #player { position: fixed; left: 0; right: 0; bottom: 0; display: none; gap: 12px; align-items: center; padding: 8px 24px; background: var(--panel); border-top: 1px solid var(--line); z-index: 3; }
   #player.on { display: flex; }
   #player audio { flex: 1; height: 36px; }
-  body.playing main { padding-bottom: 80px; }
+  #player-label { max-width: 30%; }
+  #player-label a { text-decoration: none; }
+  #player-embed { flex: 1; display: flex; }
+  #player-embed iframe { flex: 1; border: 0; border-radius: 6px; background: #000; }
+  #player-embed iframe.video { flex: 0 0 356px; }
 </style>
 </head>
 <body>
@@ -85,34 +88,108 @@
   </nav>
   <form class="search" action="/tracks"><input type="search" name="q" placeholder="Search tracks" value="{{ q or '' }}"></form>
 </header>
-<main>
+<main id="page">
+<div data-live="/slskd/status" data-every="2000"></div>
 {% block body %}{% endblock %}
 </main>
-<div id="player"><button class="small" onclick="stopPlayer()">✕</button><span id="player-label" class="small"></span><audio controls preload="none"></audio></div>
+<div id="player">
+  <button class="small" onclick="stopPlayer()" title="Close">✕</button>
+  <span id="player-label" class="small"></span>
+  <audio controls preload="none"></audio>
+  <div id="player-embed"></div>
+</div>
 <script>
-  // one player for the whole page: play(url, label) from any ▶ button
+  // The player bar lives outside <main>; links and forms only swap <main>, so playback
+  // continues while you browse. play(url, label, href) plays a file; playEmbed(...) a platform player.
   const player = document.getElementById("player"), audio = player.querySelector("audio");
-  function play(url, label) {
-    document.getElementById("player-label").textContent = label || "";
-    player.classList.add("on"); document.body.classList.add("playing");
+  const embedBox = document.getElementById("player-embed"), label = document.getElementById("player-label");
+
+  function showPlayer(text, href) {
+    label.textContent = "";
+    if (href) { const a = document.createElement("a"); a.href = href; a.textContent = text || ""; label.append(a); }
+    else label.textContent = text || "";
+    player.classList.add("on");
+    document.getElementById("page").style.paddingBottom = (player.offsetHeight + 24) + "px";
+  }
+  function play(url, text, href) {
+    embedBox.innerHTML = ""; embedBox.style.display = "none"; audio.style.display = "";
     audio.src = url; audio.play();
+    showPlayer(text, href || location.pathname);
   }
-  function stopPlayer() { audio.pause(); audio.removeAttribute("src"); player.classList.remove("on"); document.body.classList.remove("playing"); }
-  // platform players are only loaded when asked for (they are heavy and phone home)
-  function loadEmbed(btn) {
-    const box = btn.closest(".embed");
-    box.innerHTML = `<iframe src="${box.dataset.src}" height="${box.dataset.h || 166}" allow="autoplay; encrypted-media" allowfullscreen></iframe>`;
+  function playEmbed(src, height, text, href, video) {
+    audio.pause(); audio.removeAttribute("src"); audio.style.display = "none";
+    embedBox.style.display = "";
+    // only loaded when asked for: these players are heavy and phone home
+    embedBox.innerHTML = `<iframe class="${video ? "video" : ""}" src="${src}" height="${height || 120}" allow="autoplay; encrypted-media" allowfullscreen></iframe>`;
+    showPlayer(text, href || location.pathname);
   }
-  // refresh any [data-live] element from its URL every few seconds
-  for (const el of document.querySelectorAll("[data-live]")) {
-    const tick = async () => {
-      try {
-        const r = await fetch(el.dataset.live, {headers: {"X-Partial": "1"}});
-        if (r.ok) el.innerHTML = await r.text();
-      } catch (e) {}
-    };
-    setInterval(tick, Number(el.dataset.every || 3000));
+  function stopPlayer() {
+    audio.pause(); audio.removeAttribute("src"); embedBox.innerHTML = "";
+    player.classList.remove("on"); document.getElementById("page").style.paddingBottom = "";
   }
+  function playData(btn) {  // ▶ buttons carry what to play in data-* attributes
+    const d = btn.dataset;
+    if (d.embed) playEmbed(d.embed, d.h, d.label, d.href, d.video === "1");
+    else play(d.src, d.label, d.href);
+  }
+
+  // [data-live] elements refresh from their URL every few seconds
+  let timers = [];
+  function initPage() {
+    timers.forEach(clearInterval); timers = [];
+    for (const el of document.querySelectorAll("[data-live]")) {
+      const tick = async () => {
+        try {
+          const r = await fetch(el.dataset.live, {headers: {"X-Partial": "1"}});
+          if (r.ok) el.innerHTML = await r.text();
+        } catch (e) {}
+      };
+      tick();
+      timers.push(setInterval(tick, Number(el.dataset.every || 3000)));
+    }
+  }
+
+  async function load(url, init, {push = true, keepScroll = false} = {}) {
+    let r;
+    try { r = await fetch(url, init); } catch (e) { location.href = url; return; }
+    if (!(r.headers.get("content-type") || "").includes("text/html")) { location.href = r.url; return; }
+    const doc = new DOMParser().parseFromString(await r.text(), "text/html");
+    const next = doc.getElementById("page");
+    if (!next) { location.href = r.url; return; }
+    const y = scrollY;
+    document.getElementById("page").innerHTML = next.innerHTML;
+    document.querySelector("header nav").innerHTML = doc.querySelector("header nav").innerHTML;
+    document.querySelector("header form.search input").value = doc.querySelector("header form.search input").value;
+    document.title = doc.title;
+    const target = r.url + (new URL(url, location.href).hash || "");
+    if (push && target !== location.href) history.pushState(null, "", target);
+    scrollTo(0, keepScroll ? y : 0);
+    initPage();
+  }
+
+  document.addEventListener("click", e => {
+    const a = e.target.closest("a[href]");
+    if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    if (a.target || a.hasAttribute("download") || a.origin !== location.origin) return;
+    if (a.pathname === location.pathname && a.search === location.search && a.hash) return;  // in-page anchor
+    e.preventDefault();
+    load(a.href);
+  });
+  document.addEventListener("submit", e => {
+    const f = e.target;
+    if (e.defaultPrevented || f.target || new URL(f.action, location.href).origin !== location.origin) return;
+    e.preventDefault();
+    const data = new URLSearchParams(new FormData(f, e.submitter));
+    if (f.method.toLowerCase() === "get") {
+      const u = new URL(f.action, location.href); u.search = data.toString();
+      load(u.href);
+    } else {
+      // actions redirect back to the page they came from: keep the scroll position
+      load(f.action, {method: "POST", body: data}, {keepScroll: true});
+    }
+  });
+  addEventListener("popstate", () => load(location.href, undefined, {push: false}));
+  initPage();
 </script>
 </body>
 </html>

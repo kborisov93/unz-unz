@@ -15,7 +15,7 @@
   <tbody>
   {% for t in tracks %}
     <tr>
-      <td>{% if t.local_path %}<button class="small play" title="Play the file" data-src="/tracks/{{ t.id }}/audio" data-label="{{ t.artist }} – {{ t.title }}" onclick="play(this.dataset.src, this.dataset.label)">▶</button>{% endif %}</td>
+      <td>{% if t.local_path %}<button class="small play" title="Play the file" data-src="/tracks/{{ t.id }}/audio" data-label="{{ t.artist }} – {{ t.title }}" data-href="/tracks/{{ t.id }}" onclick="playData(this)">▶</button>{% endif %}</td>
       <td>{{ t.artist }}</td>
       <td><a href="/tracks/{{ t.id }}">{{ t.title }}</a></td>
       <td class="dim">{{ t.mix or '' }}</td>

@@ -1,0 +1,17 @@
+{% if m and (not m.ready or m.warning) %}
+<div class="panel {{ 'err' if m.status == 'error' or m.warning else '' }}" style="margin-bottom: 16px">
+  {% if m.status == 'needs_setup' %}
+    <b>One step left:</b> <a href="/setup">enter your Soulseek account</a> so unz can search and download.
+  {% elif m.status == 'downloading' %}
+    {{ m.message }} <div class="bar" style="margin-top: 6px; max-width: 360px"><span style="width: {{ (m.progress * 100) | round(0) }}%"></span></div>
+  {% elif m.status in ('checking', 'starting') %}
+    {{ m.message or 'Connecting to the Soulseek client…' }}
+  {% elif m.status == 'stopped' %}
+    The Soulseek client is stopped.
+  {% elif m.warning %}
+    {{ m.warning }} <a href="/setup">Setup</a>
+  {% else %}
+    Soulseek client problem: {{ m.message }}{% if m.managed %} · <a href="/setup">Setup</a>{% endif %}
+  {% endif %}
+</div>
+{% endif %}

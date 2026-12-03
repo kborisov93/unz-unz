@@ -5,19 +5,51 @@ tracks on Soulseek through [slskd](https://github.com/slskd/slskd), downloads th
 copy (lossless: FLAC, AIFF, WAV or ALAC; else MP3 320) and files it into a tagged library.
 Tracks you already have are skipped, and every source gets an .m3u8 playlist for Rekordbox.
 
-## Setup
+## Start it (no Docker, no terminal)
+
+1. Download this project: on GitHub, **Code > Download ZIP**, then unzip it anywhere.
+2. Double-click the launcher:
+   - Windows: **`Start unz-unz.bat`**
+     (if Windows SmartScreen warns about it, click "More info" and then "Run anyway").
+   - macOS: **`Start unz-unz.command`**
+     (the first time, right-click it and choose Open). On Linux, run `./"Start unz-unz.command"`.
+3. The dashboard opens in your browser at http://127.0.0.1:8008. Then:
+   - Enter a Soulseek username and password; a new name is registered automatically.
+   - Choose your download folder.
+   - Add your playlists on the **Sources** page.
+
+The first start takes a few minutes. It installs [uv](https://docs.astral.sh/uv/), which brings its own Python,
+then downloads the Soulseek client [slskd](https://github.com/slskd/slskd) (about 55 MB). unz runs slskd
+in the background, reachable only from this computer. If your firewall asks whether slskd may accept
+connections, allow it.
+
+Keep the launcher's window open while unz works. Close it to stop everything; next time, double-click again.
+
+## Setup for developers (or with Docker)
+
+```sh
+uv sync
+uv run unz start                     # same as the launchers: dashboard + built-in slskd, opens the browser
+```
+
+To run slskd yourself instead, e.g. in Docker, start it before unz; unz then uses it as is:
 
 ```sh
 cp .env.example .env                 # Soulseek login, slskd web UI password, API key
 cp config.example.toml config.toml   # optional: paths, thresholds, Bandcamp cookies
 mkdir -p data/library data/slskd
 docker compose up -d slskd           # slskd web UI on http://localhost:5030
-uv sync
 uv run unz slskd check               # should say "logged in to Soulseek"
+uv run unz run                       # worker + dashboard on http://127.0.0.1:8008
 ```
 
-Forward TCP port 2234 (`SLSKD_SLSK_LISTEN_PORT`) to this machine if you can, so more
-peers can connect. On WSL2 that also means forwarding from Windows to the WSL VM.
+`[slskd] mode` in `config.toml` controls this:
+- `auto` (default): use an slskd that is already running, else start the built-in one.
+- `managed`: always start the built-in one.
+- `external`: never start one.
+
+Forward TCP port 2234 (`[slskd] listen_port`, or `SLSKD_SLSK_LISTEN_PORT` for Docker) to this machine if you can,
+so more peers can connect. On WSL2 that also means forwarding from Windows to the WSL VM.
 Don't use 50300 on WSL: Windows often reserves 50000-50459.
 
 ## Daily use
@@ -26,10 +58,10 @@ Don't use 50300 on WSL: Windows often reserves 50000-50459.
 uv run unz source add "https://soundcloud.com/<profile>/likes"     # or /sets/<name>
 uv run unz source add "https://www.youtube.com/playlist?list=..."  # or a single video
 uv run unz source add "https://bandcamp.com/<you>/wishlist"        # needs cookies, see below
-uv run unz run                       # worker + dashboard on http://127.0.0.1:8008
+uv run unz start                     # worker + dashboard, opens http://127.0.0.1:8008
 ```
 
-`unz run` keeps going on its own:
+`unz start` (or `unz run`, which doesn't open the browser) keeps going on its own:
 - It re-reads your sources every 6 hours. You can also trigger "Sync now" from the dashboard.
 - It searches one track at a time, respecting `[search] min_gap_s` and `daily_cap`.
 - It downloads up to 3 tracks at once.
@@ -42,6 +74,9 @@ uv run unz run                       # worker + dashboard on http://127.0.0.1:80
 
 The **dashboard** has five pages:
 - **Overview:** live worker state, downloads, activity log, "needs review" list.
+  - "Pause syncing" stops re-reading sources; "Pause downloading" stops new searches and downloads,
+    and running downloads still finish.
+  - Both pauses are kept across restarts. Each source can also be paused on the Sources page.
 - **Tracks:** filter by status, search.
 - **Track page:**
   - listen: the platform's own player (YouTube, SoundCloud, Bandcamp), and the downloaded file;
@@ -68,6 +103,8 @@ uv run unz candidates 42 --misses
 uv run unz pick 42 1234              # download a specific candidate
 uv run unz retry 42 --query "artist title remixer"
 uv run unz ignore 42
+uv run unz pause [--sync|--downloads] # pause syncing and/or downloading (both by default)
+uv run unz resume [--sync|--downloads]
 uv run unz scan                      # index library + scan folders, mark tracks you already have
 uv run unz playlists                 # rewrite the per-source .m3u8 files
 uv run unz slskd search "anything"   # raw Soulseek search
@@ -103,7 +140,8 @@ a failed download moves on to the next candidate; with none left the track backs
 
 bandcamp.com shows scripts a JavaScript bot challenge, so unz reuses your browser's cookies:
 1. Open your wishlist in the browser.
-2. In `config.toml`, set either `[bandcamp] cookies_file` (a cookies.txt export) or `cookies_from_browser`
+2. On the Settings page, enter that browser's name under Bandcamp (Firefox works best: Chrome encrypts its cookies).
+   Or, in `config.toml`, set `[bandcamp] cookies_file` (a cookies.txt export) or `cookies_from_browser`
    (e.g. a Firefox profile path).
 3. If the challenge still appears, also set `user_agent` to that browser's User-Agent.
 

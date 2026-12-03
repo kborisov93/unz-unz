@@ -25,9 +25,9 @@
         </form>
         {% if write_playlists %}<div class="dim small mono" title="Playlist file">{{ playlist[s.id].name }}</div>{% endif %}
       </td>
-      <td class="dim">{{ s.last_synced_at | ago }}</td>
+      <td class="dim">{{ s.last_synced_at | ago }}{% if not s.enabled %}<div class="warn small">paused</div>{% endif %}</td>
       <td class="row" style="justify-content: flex-end">
-        <form class="inline" method="post" action="/sources/{{ s.id }}/toggle"><button class="small">{{ 'Disable' if s.enabled else 'Enable' }}</button></form>
+        <form class="inline" method="post" action="/sources/{{ s.id }}/toggle"><button class="small">{{ 'Pause sync' if s.enabled else 'Resume sync' }}</button></form>
         <form class="inline" method="post" action="/sources/{{ s.id }}/delete" onsubmit="return confirm('Remove this source? Its tracks stay.')"><button class="small">Remove</button></form>
       </td>
     </tr>
@@ -41,5 +41,10 @@
 a name is a subfolder of the library, a full path is used as is. "Have" counts downloaded tracks and ones already in your library.
 {% if write_playlists %}Each source also gets a playlist in <span class="mono">{{ library_dir }}/_playlists/</span>, in the source's order, for importing into Rekordbox.
 <form class="inline" method="post" action="/library/playlists"><button class="small">Write playlists now</button></form>{% endif %}</p>
-<p class="dim small">New sources are synced by the worker right away; all sources are re-read every {{ sync_hours }} hours. Sync now from the overview.</p>
+<p class="row">
+  {% if sync_paused %}<span class="warn">Syncing is paused for all sources.</span>{% endif %}
+  <form class="inline" method="post" action="/worker/pause?what=sync"><button class="small">{{ 'Resume syncing' if sync_paused else 'Pause syncing all' }}</button></form>
+  <form class="inline" method="post" action="/worker/sync"><button class="small">Sync now</button></form>
+</p>
+<p class="dim small">A paused source keeps its tracks; it's just not re-read. New sources are synced by the worker right away; the others are re-read every {{ sync_hours }} hours unless syncing is paused.</p>
 {% endblock %}

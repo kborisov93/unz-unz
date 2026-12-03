@@ -58,16 +58,16 @@
   {% if t.local_path %}
   <div class="panel">
     <div class="dim small" style="margin-bottom: 8px">{{ 'Your copy' if t.status.value == 'in_library' else 'Downloaded file' }}</div>
-    <audio controls preload="none" src="/tracks/{{ t.id }}/audio" style="width: 100%"></audio>
+    <button class="primary" data-src="/tracks/{{ t.id }}/audio" data-label="{{ t.artist }} – {{ t.title }}" data-href="/tracks/{{ t.id }}" onclick="playData(this)">▶ Play</button>
+    <span class="dim small">{{ (t.file_format or (library_file.ext if library_file) or '') | upper }}</span>
   </div>
   {% endif %}
   {% for item, src, embed, meta in items %}
   <div class="panel">
     <div class="dim small" style="margin-bottom: 8px">{{ src.kind.value.split('_')[0] | capitalize }}: <a href="{{ item.source_url }}" target="_blank" rel="noreferrer">open on the site</a></div>
     {% if embed %}
-    <div class="embed" data-src="{{ embed }}" data-h="{{ 200 if src.kind.value == 'youtube' else 120 if src.kind.value == 'bandcamp_wishlist' else 166 }}">
-      <button onclick="loadEmbed(this)">▶ Play here</button>
-    </div>
+    <button data-embed="{{ embed }}" data-h="{{ 200 if src.kind.value == 'youtube' else 166 if src.kind.value == 'soundcloud' else 120 }}" data-video="{{ 1 if src.kind.value == 'youtube' else 0 }}"
+            data-label="{{ t.artist }} – {{ t.title }} ({{ src.kind.value.split('_')[0] }})" data-href="/tracks/{{ t.id }}" onclick="playData(this)">▶ Play here</button>
     {% endif %}
   </div>
   {% endfor %}

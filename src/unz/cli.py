@@ -47,9 +47,10 @@ def _main(verbose: Annotated[bool, typer.Option("--verbose", "-v", help="More lo
 
 
 def _client() -> SlskdClient:
-    s = get_settings()
+    s = _settings()
     if not s.slskd.api_key:
-        console.print("[red]No slskd api_key configured[/] (set UNZ_SLSKD__API_KEY in .env)")
+        console.print("[red]No slskd API key yet.[/] Start the app once (unz start) and finish the setup page, "
+                      "or set UNZ_SLSKD__API_KEY in .env for your own slskd.")
         raise typer.Exit(1)
     return SlskdClient(s.slskd.url, s.slskd.api_key)
 
@@ -99,12 +100,13 @@ def slskd_check() -> None:
     version = (info.get("version") or {}).get("full") or (info.get("version") or {}).get("current") or "?"
     server = info.get("server") or {}
     user = (info.get("user") or {}).get("username") or "?"
-    console.print(f"slskd {version} at {get_settings().slskd.url}")
+    console.print(f"slskd {version} at {_settings().slskd.url}")
     console.print(f"Soulseek server: {server.get('state', '?')}  user: {user}")
     if server.get("isLoggedIn"):
         console.print("[green]OK — logged in to Soulseek[/]")
     else:
-        console.print("[yellow]slskd is up but not logged in to Soulseek; check SLSKD_SLSK_USERNAME/PASSWORD in .env[/]")
+        console.print("[yellow]slskd is up but not logged in to Soulseek; check the account on the dashboard's "
+                      "setup page (or SLSKD_SLSK_USERNAME/PASSWORD in .env for Docker)[/]")
         raise typer.Exit(2)
 
 
@@ -315,18 +317,77 @@ def download(wait: Annotated[bool, typer.Option(help="Keep polling until active 
     _run(go())
 
 
-@app.command()
-def run(
-    host: Annotated[str, typer.Option(help="Dashboard address")] = "127.0.0.1",
-    port: Annotated[int, typer.Option(help="Dashboard port")] = 8008,
-) -> None:
-    """Run the worker (sync, search, download, import) and the web dashboard."""
+def _serve(host: str, port: int, open_browser: bool) -> None:
+    import threading
+    import urllib.request
+    import webbrowser
+
     import uvicorn
 
     from unz.web.app import create_app
 
-    console.print(f"Dashboard on [bold]http://{host}:{port}[/]")
+    url = f"http://{'127.0.0.1' if host in ('0.0.0.0', '::') else host}:{port}"
+
+    def open_when_up() -> None:
+        for _ in range(60):
+            try:
+                urllib.request.urlopen(url + "/health", timeout=2)  # noqa: S310 - our own local server
+                webbrowser.open(url)
+                return
+            except OSError:
+                threading.Event().wait(0.5)
+
+    console.print(f"Dashboard on [bold]{url}[/]  (keep this window open; close it or press Ctrl+C to stop)")
+    if open_browser:
+        threading.Thread(target=open_when_up, daemon=True).start()
     uvicorn.run(create_app(get_settings()), host=host, port=port, log_level="warning")
+
+
+@app.command()
+def run(
+    host: Annotated[str, typer.Option(help="Dashboard address")] = "127.0.0.1",
+    port: Annotated[int, typer.Option(help="Dashboard port")] = 8008,
+    open_browser: Annotated[bool, typer.Option("--open/--no-open", help="Open the dashboard in the browser")] = False,
+) -> None:
+    """Run the worker (sync, search, download, import) and the web dashboard."""
+    _serve(host, port, open_browser)
+
+
+@app.command()
+def start(port: Annotated[int, typer.Option(help="Dashboard port")] = 8008) -> None:
+    """Start everything and open the dashboard: what the Start unz-unz launchers run."""
+    _serve("127.0.0.1", port, True)
+
+
+def _set_pause(paused: bool, sync: bool, downloads: bool) -> None:
+    if not (sync or downloads):
+        sync = downloads = True
+    values = {}
+    if sync:
+        values["worker.sync_paused"] = paused
+    if downloads:
+        values["worker.downloads_paused"] = paused
+    settings_store.save(_db(), values)
+    what = " and ".join(x for x, on in (("syncing", sync), ("downloading", downloads)) if on)
+    console.print(f"{what} {'paused' if paused else 'resumed'} (a running `unz run` picks it up within seconds)")
+
+
+@app.command()
+def pause(
+    sync: Annotated[bool, typer.Option("--sync", help="Only stop re-reading sources")] = False,
+    downloads: Annotated[bool, typer.Option("--downloads", help="Only stop new searches/downloads")] = False,
+) -> None:
+    """Pause syncing sources and/or searching and downloading (both by default). Kept across restarts."""
+    _set_pause(True, sync, downloads)
+
+
+@app.command()
+def resume(
+    sync: Annotated[bool, typer.Option("--sync", help="Only resume re-reading sources")] = False,
+    downloads: Annotated[bool, typer.Option("--downloads", help="Only resume searching/downloading")] = False,
+) -> None:
+    """Resume what `unz pause` stopped (both by default)."""
+    _set_pause(False, sync, downloads)
 
 
 # --- library ---------------------------------------------------------------

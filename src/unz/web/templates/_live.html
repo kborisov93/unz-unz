@@ -3,14 +3,19 @@
     <div class="row" style="justify-content: space-between">
       <div>
         {% if not w.running %}<span class="err">● worker stopped</span>
-        {% elif w.paused %}<span class="warn">● paused</span> <span class="dim small">(downloads still tracked, no new searches)</span>
-        {% else %}<span class="ok">● running</span>{% endif %}
-        <div class="dim small">last tick {{ w.last_tick | ago }} · last sync {{ w.last_sync | ago }}</div>
+        {% else %}
+          <div>{% if w.sync_paused %}<span class="warn">● syncing paused</span> <span class="dim small">(sources are not re-read; "Sync now" still works)</span>
+               {% else %}<span class="ok">● syncing</span> <span class="dim small">last sync {{ w.last_sync | ago }}</span>{% endif %}</div>
+          <div>{% if w.paused %}<span class="warn">● downloading paused</span> <span class="dim small">(no new searches; running downloads finish)</span>
+               {% else %}<span class="ok">● searching &amp; downloading</span>{% endif %}</div>
+        {% endif %}
+        <div class="dim small">last tick {{ w.last_tick | ago }}</div>
         {% if w.last_error %}<div class="err small">{{ w.last_error }}</div>{% endif %}
       </div>
       <div class="row">
         <form class="inline" method="post" action="/worker/sync"><button>Sync now</button></form>
-        <form class="inline" method="post" action="/worker/pause"><button>{{ 'Resume' if w.paused else 'Pause' }}</button></form>
+        <form class="inline" method="post" action="/worker/pause?what=sync"><button>{{ 'Resume syncing' if w.sync_paused else 'Pause syncing' }}</button></form>
+        <form class="inline" method="post" action="/worker/pause?what=downloads"><button>{{ 'Resume downloading' if w.paused else 'Pause downloading' }}</button></form>
       </div>
     </div>
     <div class="chips" style="margin-top: 14px">

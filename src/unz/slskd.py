@@ -104,6 +104,7 @@ class SlskdClient:
         timeout: float = 30.0,
         transport: httpx.AsyncBaseTransport | None = None,
     ):
+        self.base_url, self.api_key = base_url, api_key
         self._http = httpx.AsyncClient(
             base_url=base_url.rstrip("/") + "/api/v0",
             headers={"X-API-Key": api_key},

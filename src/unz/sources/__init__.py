@@ -4,8 +4,13 @@ from __future__ import annotations
 
 from urllib.parse import urlparse
 
+from typing import TYPE_CHECKING
+
 from unz.models import SourceKind
 from unz.sources.base import Fetcher, FetchResult, SourceError, SourceTrack
+
+if TYPE_CHECKING:
+    from unz.config import BandcampSettings
 
 __all__ = ["Fetcher", "FetchResult", "SourceError", "SourceTrack", "detect_kind", "get_fetcher"]
 
@@ -21,7 +26,7 @@ def detect_kind(url: str) -> SourceKind:
     raise SourceError(f"don't know how to read {url} (supported: YouTube, SoundCloud, Bandcamp)")
 
 
-def get_fetcher(kind: SourceKind) -> Fetcher:
+def get_fetcher(kind: SourceKind, bandcamp: BandcampSettings | None = None) -> Fetcher:
     if kind is SourceKind.youtube:
         from unz.sources.youtube import YouTubeFetcher
 
@@ -34,5 +39,5 @@ def get_fetcher(kind: SourceKind) -> Fetcher:
         from unz.config import get_settings
         from unz.sources.bandcamp import BandcampFetcher
 
-        return BandcampFetcher(get_settings().bandcamp)
+        return BandcampFetcher(bandcamp if bandcamp is not None else get_settings().bandcamp)
     raise SourceError(f"no fetcher for {kind}")

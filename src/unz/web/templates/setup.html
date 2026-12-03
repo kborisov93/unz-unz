@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}Setup · unz{% endblock %}
+{% block body %}
+<h1>Set up unz-unz</h1>
+{% if error %}<div class="panel err" style="margin-bottom: 16px">{{ error }}</div>{% endif %}
+{% if m and m.status == 'external' %}
+<div class="panel" style="margin-bottom: 16px">unz is using an slskd it doesn't run itself ({{ c.slskd.url }}, e.g. Docker).
+The Soulseek account is set there (<span class="mono">SLSKD_SLSK_USERNAME</span> / <span class="mono">SLSKD_SLSK_PASSWORD</span> in <span class="mono">.env</span>).</div>
+{% endif %}
+<form class="panel" method="post" action="/setup" style="max-width: 720px">
+  <h2 style="margin-top: 0">Soulseek account</h2>
+  <p class="dim small">Soulseek is the file-sharing network unz downloads from. No sign-up needed: if you don't have an
+  account, pick a username nobody uses yet and a new password, and it is created when unz first logs in.
+  Don't reuse a password from anywhere else.</p>
+  <p class="row">
+    <input type="text" name="username" value="{{ c.soulseek.username }}" placeholder="Username" required autocomplete="off">
+    <input type="password" name="password" placeholder="{{ 'Password (saved; leave empty to keep)' if c.soulseek.password else 'Password' }}" {{ '' if c.soulseek.password else 'required' }} autocomplete="new-password">
+  </p>
+  <h2>Download folder</h2>
+  <p class="dim small">Where finished tracks go. It's also shared on Soulseek (read-only), which the network expects from everyone.</p>
+  <input type="text" name="library_dir" value="{{ lib }}" style="width: 100%" class="mono">
+  <p class="dim small">The first start downloads the Soulseek client (slskd, about 55 MB) once.
+  If your firewall asks whether slskd may accept connections, allow it: other people can then download from you, and more peers can send you files.</p>
+  <p><button class="primary">Save and connect</button></p>
+</form>
+{% endblock %}

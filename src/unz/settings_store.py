@@ -22,6 +22,14 @@ EDITABLE = {
     "match.accept_mp3_v0",
     "match.auto_threshold",
     "match.review_threshold",
+    "bandcamp.cookies_from_browser",
+    "worker.sync_paused",
+    "worker.downloads_paused",
+    # managed slskd: the account entered on the setup page, and generated secrets
+    "soulseek.username",
+    "soulseek.password",
+    "slskd.api_key",
+    "slskd.web_password",
 }
 
 
