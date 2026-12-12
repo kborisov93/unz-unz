@@ -1,0 +1,366 @@
+//! Settings: the Soulseek account (also the first-run setup), the library,
+//! the formats and scores, and Bandcamp. Saved in the database, over `config.toml`.
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use unz_core::actions::{FORMAT_CHOICES, SettingsForm, suggested_library};
+use unz_core::slskd_manager::Status;
+
+use crate::data::{AppData, ago};
+
+pub struct SettingsPage {
+    data: Entity<AppData>,
+    username: Entity<InputState>,
+    password: Entity<InputState>,
+    library_dir: Entity<InputState>,
+    scan_dirs: Entity<TextareaState>,
+    auto_threshold: Entity<InputState>,
+    review_threshold: Entity<InputState>,
+    bandcamp_browser: Entity<InputState>,
+    /// The checkboxes, kept here until "Save".
+    form: SettingsForm,
+    /// The fields hold the saved values (filled once the data has loaded).
+    filled: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl SettingsPage {
+    pub fn new(data: Entity<AppData>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let input = |placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| {
+            cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
+        };
+        let username = input("Username", window, cx);
+        let password = cx.new(|cx| InputState::new(window, cx).placeholder("Password").masked(true));
+        let library_dir = input("Download folder", window, cx);
+        let scan_dirs = cx.new(|cx| TextareaState::new(window, cx).rows(4));
+        let auto_threshold = input("85", window, cx);
+        let review_threshold = input("60", window, cx);
+        let bandcamp_browser = input("firefox", window, cx);
+        let form = SettingsForm::from_settings(data.read(cx).settings());
+        let subscriptions = vec![cx.observe(&data, |_, _, cx| cx.notify())];
+        SettingsPage {
+            data,
+            username,
+            password,
+            library_dir,
+            scan_dirs,
+            auto_threshold,
+            review_threshold,
+            bandcamp_browser,
+            form,
+            filled: false,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// Fill the fields with the saved values at the next render.
+    pub fn mark_stale(&mut self, cx: &mut Context<Self>) {
+        self.filled = false;
+        cx.notify();
+    }
+
+    /// Puts the saved values in the fields; called when the page opens.
+    pub fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let data = self.data.read(cx);
+        if !data.loaded() {
+            return; // filled on the first render after loading
+        }
+        let settings = data.settings().clone();
+        let form = SettingsForm::from_settings(&settings);
+        let password_placeholder = if settings.soulseek.password.is_empty() {
+            "Password"
+        } else {
+            "Password (saved; leave empty to keep)"
+        };
+        let text = [
+            (&self.username, settings.soulseek.username.clone()),
+            (&self.password, String::new()),
+            (&self.library_dir, suggested_library(&settings)),
+            (&self.auto_threshold, format!("{:.0}", form.auto_threshold)),
+            (&self.review_threshold, format!("{:.0}", form.review_threshold)),
+            (&self.bandcamp_browser, form.bandcamp_browser.clone()),
+        ];
+        for (input, value) in text {
+            input.update(cx, |s, cx| s.set_value(value, window, cx));
+        }
+        self.password
+            .update(cx, |s, cx| s.set_placeholder(password_placeholder, window, cx));
+        let dirs = form.scan_dirs.clone();
+        self.scan_dirs.update(cx, |s, cx| s.set_value(dirs, window, cx));
+        self.form = form;
+        self.filled = true;
+        cx.notify();
+    }
+
+    fn save(&mut self, cx: &mut Context<Self>) {
+        let number = |input: &Entity<InputState>, cx: &App| input.read(cx).value().trim().parse::<f64>().ok();
+        let mut form = self.form.clone();
+        form.library_dir = self.library_dir.read(cx).value().to_string();
+        form.scan_dirs = self.scan_dirs.read(cx).value().to_string();
+        form.bandcamp_browser = self.bandcamp_browser.read(cx).value().to_string();
+        let (Some(auto), Some(review)) = (number(&self.auto_threshold, cx), number(&self.review_threshold, cx)) else {
+            self.data.update(cx, |d, cx| {
+                d.run(cx, |_, _| anyhow::bail!("the scores must be numbers"))
+            });
+            return;
+        };
+        form.auto_threshold = auto;
+        form.review_threshold = review;
+        self.data.update(cx, |d, cx| d.save_settings(form, cx));
+    }
+
+    fn save_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let username = self.username.read(cx).value().to_string();
+        let password = self.password.read(cx).value().to_string();
+        let library = self.library_dir.read(cx).value().to_string();
+        self.data
+            .update(cx, |d, cx| d.save_setup(username, password, library, cx));
+        self.password.update(cx, |s, cx| s.set_value("", window, cx));
+    }
+}
+
+fn panel(title: &'static str, cx: &App) -> Div {
+    v_flex()
+        .flex_1()
+        .min_w(px(360.))
+        .p_4()
+        .gap_3()
+        .rounded(cx.theme().radius)
+        .border_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().secondary)
+        .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(title))
+}
+
+fn hint(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .text_sm()
+        .text_color(cx.theme().muted_foreground)
+        .child(text.into())
+}
+
+impl Render for SettingsPage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.filled {
+            self.reset(window, cx);
+        }
+        let snapshot = self.data.read(cx).snapshot().clone();
+        let settings = &snapshot.settings;
+        let slskd = snapshot.slskd.clone();
+        let external = slskd.as_ref().is_some_and(|m| m.status == Status::External);
+
+        // ---- Soulseek account: the first-run setup
+        let account = panel("Soulseek account", cx)
+            .child(hint(
+                "Soulseek is the file-sharing network unz-unz downloads from. No sign-up needed: if you don't \
+                 have an account, pick a username nobody uses yet and a new password; the account is created \
+                 when unz-unz first logs in. Don't reuse a password from anywhere else.",
+                cx,
+            ))
+            .when(external, |p| {
+                p.child(hint(
+                    format!(
+                        "unz-unz is using an slskd it doesn't run itself ({}, e.g. Docker). The account is set \
+                         there (SLSKD_SLSK_USERNAME / SLSKD_SLSK_PASSWORD in .env).",
+                        settings.slskd.url
+                    ),
+                    cx,
+                ))
+            })
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().child(Input::new(&self.username)))
+                    .child(div().flex_1().child(Input::new(&self.password)))
+                    .child(
+                        Button::new("save-account")
+                            .icon(IconName::KeyRound)
+                            .label("Save and connect")
+                            .primary()
+                            .on_click(cx.listener(|this, _, window, cx| this.save_account(window, cx))),
+                    ),
+            )
+            .child(hint(
+                "The first start downloads the Soulseek client (slskd, about 55 MB) once. If your firewall asks \
+                 whether slskd may accept connections, allow it: other people can then download from you, and \
+                 more peers can send you files.",
+                cx,
+            ))
+            .when_some(slskd.as_ref().filter(|m| !m.warning.is_empty()), |p, m| {
+                p.child(div().text_sm().text_color(cx.theme().yellow).child(m.warning.clone()))
+            });
+
+        // ---- the library
+        let (files, by_ext) = &snapshot.library;
+        let indexed = if by_ext.is_empty() {
+            format!("Indexed: {files} audio files.")
+        } else {
+            let parts: Vec<String> = by_ext.iter().map(|(ext, n)| format!("{n} {ext}")).collect();
+            format!("Indexed: {files} audio files ({}).", parts.join(", "))
+        };
+        let last_scan = snapshot.worker.as_ref().and_then(|w| w.last_scan);
+        let form = &self.form;
+        let check = |id: &'static str,
+                     label: &'static str,
+                     checked: bool,
+                     set: fn(&mut SettingsForm, bool),
+                     cx: &mut Context<Self>| {
+            Checkbox::new(id)
+                .label(label)
+                .checked(checked)
+                .on_click(cx.listener(move |this, value: &bool, _, cx| {
+                    set(&mut this.form, *value);
+                    cx.notify();
+                }))
+        };
+        let library = panel("Library", cx)
+            .child(hint(
+                "Download folder: finished tracks go here as \"Artist - Title (Mix).ext\", or in a source's own \
+                 folder (set on the Sources page). It's also shared on Soulseek (read-only), which the network \
+                 expects from everyone.",
+                cx,
+            ))
+            .child(Input::new(&self.library_dir))
+            .child(hint(
+                "Also look for tracks you already have in these folders, one per line (e.g. your Rekordbox \
+                 collection, /mnt/c/Users/<you>/Music):",
+                cx,
+            ))
+            .child(Textarea::new(&self.scan_dirs))
+            .child(check(
+                "skip-existing",
+                "Skip tracks I already have",
+                form.skip_existing,
+                |f, v| f.skip_existing = v,
+                cx,
+            ))
+            .child(check(
+                "write-playlists",
+                "Write a playlist per source",
+                form.write_playlists,
+                |f, v| f.write_playlists = v,
+                cx,
+            ))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(hint(
+                        format!(
+                            "{indexed} Last scan {}; rescanned every {} min.",
+                            ago(last_scan),
+                            settings.library.rescan_min
+                        ),
+                        cx,
+                    ))
+                    .child(
+                        Button::new("scan")
+                            .label("Rescan now")
+                            .small()
+                            .on_click(cx.listener(|this, _, _, cx| this.data.update(cx, |d, cx| d.scan_now(cx)))),
+                    ),
+            );
+
+        // ---- quality
+        let formats = h_flex()
+            .gap_4()
+            .flex_wrap()
+            .children(FORMAT_CHOICES.iter().map(|&format| {
+                let checked = form.lossless_formats.iter().any(|f| f == format);
+                Checkbox::new(SharedString::from(format!("fmt-{format}")))
+                    .label(format.to_uppercase())
+                    .checked(checked)
+                    .on_click(cx.listener(move |this, value: &bool, _, cx| {
+                        let formats = &mut this.form.lossless_formats;
+                        formats.retain(|f| f != format);
+                        if *value {
+                            formats.push(format.to_string());
+                        }
+                        cx.notify();
+                    }))
+            }));
+        let quality = panel("Quality", cx)
+            .child(hint(
+                "Lossless formats to accept. They all count the same; Rekordbox can't play APE or WavPack.",
+                cx,
+            ))
+            .child(formats)
+            .child(hint("When there is no lossless copy:", cx))
+            .child(
+                h_flex()
+                    .gap_4()
+                    .child(check(
+                        "mp3-320",
+                        "MP3 320 kbps",
+                        form.accept_mp3_320,
+                        |f, v| f.accept_mp3_320 = v,
+                        cx,
+                    ))
+                    .child(check(
+                        "mp3-v0",
+                        "MP3 V0 (~245-290 kbps VBR)",
+                        form.accept_mp3_v0,
+                        |f, v| f.accept_mp3_v0 = v,
+                        cx,
+                    )),
+            )
+            .child(hint(
+                "Match scores: download automatically from, and ask for review from:",
+                cx,
+            ))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(hint("auto", cx))
+                    .child(div().w(px(80.)).child(Input::new(&self.auto_threshold)))
+                    .child(hint("review", cx))
+                    .child(div().w(px(80.)).child(Input::new(&self.review_threshold))),
+            );
+
+        // ---- Bandcamp
+        let bandcamp = panel("Bandcamp", cx)
+            .child(hint(
+                "Wishlists are public, so this is usually not needed. If a sync fails with Bandcamp's bot \
+                 check, open bandcamp.com in a browser and name that browser here: unz-unz then borrows its \
+                 bandcamp.com cookies. Firefox works best (Chrome encrypts its cookies).",
+                cx,
+            ))
+            .child(Input::new(&self.bandcamp_browser))
+            .child(hint(
+                "A browser name (firefox, chrome, edge, safari…), or firefox:/path/to/profile.",
+                cx,
+            ));
+
+        v_flex()
+            .gap_4()
+            .pb_6()
+            .child(account)
+            .child(h_flex().gap_4().items_start().flex_wrap().child(library).child(quality))
+            .child(h_flex().gap_4().items_start().child(bandcamp).child(div().flex_1()))
+            .child(
+                h_flex()
+                    .gap_3()
+                    .child(
+                        Button::new("save-settings")
+                            .icon(IconName::Save)
+                            .label("Save")
+                            .primary()
+                            .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                    )
+                    .child(
+                        Button::new("reset-settings")
+                            .label("Undo changes")
+                            .ghost()
+                            .on_click(cx.listener(|this, _, window, cx| this.reset(window, cx))),
+                    ),
+            )
+            .child(hint(
+                "These settings are kept in the database and override config.toml.",
+                cx,
+            ))
+    }
+}

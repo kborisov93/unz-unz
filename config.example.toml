@@ -3,7 +3,7 @@
 # Point at a different file with UNZ_CONFIG=/path/to/config.toml
 
 db_path = "data/unz.db"
-library_dir = "data/library"   # download folder; per-source subfolders are set in the dashboard
+library_dir = "data/library"   # download folder; per-source subfolders are set in the app
 
 [slskd]
 url = "http://localhost:5030"
@@ -15,7 +15,7 @@ listen_port = 2234      # Soulseek port for the built-in slskd (Docker: SLSKD_SL
 # where slskd's downloads folder is visible on this machine
 downloads_dir = "data/slskd/downloads"
 
-# The built-in slskd's Soulseek account is entered on the dashboard's setup page.
+# The built-in slskd's Soulseek account is entered in the app's Settings.
 # [soulseek]
 # username = ""
 # password = ""
@@ -29,7 +29,7 @@ daily_cap = 300         # max searches per day
 
 [match]
 auto_threshold = 85     # download without asking at or above this score (0-100)
-review_threshold = 60   # between this and auto_threshold: wait for a pick in the dashboard
+review_threshold = 60   # between this and auto_threshold: wait for a pick in the app
 # lossless formats to accept, all ranked the same; Rekordbox can't play "ape" or "wv"
 lossless_formats = ["flac", "aiff", "wav", "alac"]
 accept_mp3_320 = true   # fall back to MP3 320 when there is no lossless copy
@@ -48,16 +48,16 @@ rescan_min = 60
 
 [worker]
 sync_interval_min = 360 # re-read sources every 6 hours
-# the dashboard's / `unz pause` switches; set here to start paused
+# the app's / `unz pause` switches; set here to start paused
 # sync_paused = false
 # downloads_paused = false
 
 [bandcamp]
-# bandcamp.com shows scripts a bot challenge, so unz reuses your browser's cookies.
-# Open https://bandcamp.com/<you>/wishlist in the browser first, then EITHER:
-#   export cookies for bandcamp.com as cookies.txt (e.g. the "Get cookies.txt LOCALLY" extension)
+# Wishlists are read without logging in. Only if a sync fails with Bandcamp's bot check
+# ("Client Challenge"): open bandcamp.com in a browser, then EITHER
+#   name that browser (yt-dlp reads its cookies; the app's Settings set the same value):
+# cookies_from_browser = "firefox"          # or "firefox:/path/to/profile"
+#   OR export cookies for bandcamp.com as cookies.txt (e.g. the "Get cookies.txt LOCALLY" extension):
 # cookies_file = "data/bandcamp-cookies.txt"
-#   OR read them straight from a Firefox profile (on WSL, the Windows profile under /mnt/c):
-# cookies_from_browser = "firefox:/mnt/c/Users/<you>/AppData/Roaming/Mozilla/Firefox/Profiles/<xxxx>.default-release"
-# The challenge may be tied to the browser's User-Agent; copy it from that browser:
-# user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ..."
+# Sent as is; a browser's User-Agent without its cookies tends to trigger the check, so leave it out:
+# user_agent = ""

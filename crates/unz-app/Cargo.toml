@@ -1,0 +1,35 @@
+[package]
+name = "unz-app"
+version.workspace = true
+edition.workspace = true
+
+# the program is called unz-unz (unz-unz.exe on Windows)
+[[bin]]
+name = "unz-unz"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0.105"
+chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }
+env_logger = "0.11.13"
+futures = { version = "0.3", default-features = false, features = ["executor", "std"] }
+gpui-kit = "0.13.0"
+image = { version = "0.25", default-features = false, features = ["png"] }
+log = "0.4.35"
+rusqlite = "0.44.0"
+serde_json = "1"
+symphonia = { version = "0.5", features = ["mp3", "aac", "alac", "aiff", "isomp4"] }
+unz-core = { version = "0.1.0", path = "../unz-core" }
+ureq = "3.6.0"
+
+# sound output: a pure-Rust PulseAudio client on Linux (no system libraries needed
+# to build; WSLg runs a PulseAudio server), the platform's own API elsewhere
+[target.'cfg(target_os = "linux")'.dependencies]
+pulseaudio = "0.3"
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+cpal = "0.18"
+
+# embeds the icon into unz-unz.exe (see build.rs)
+[build-dependencies]
+winresource = "0.1"

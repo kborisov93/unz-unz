@@ -1,0 +1,982 @@
+[
+ {
+  "input": {
+   "title": "Premiere: Kesta — Lowfield [FRST013]",
+   "uploader": "Frostline Records",
+   "artist_hint": "Frostline, Kesta",
+   "duration_s": 277
+  },
+  "artist": "Kesta",
+  "title": "Lowfield",
+  "mix": null,
+  "kind": "track",
+  "reason": null,
+  "key": "kesta|lowfield|"
+ },
+ {
+  "input": {
+   "title": "Premiere: A1 - Mira Kaan & Tomo Rell - Undertow [FRST007]",
+   "uploader": "drumhaus",
+   "artist_hint": null,
+   "duration_s": 723
+  },
+  "artist": "Mira Kaan & Tomo Rell",
+  "title": "Undertow",
+  "mix": null,
+  "kind": "track",
+  "reason": null,
+  "key": "mira kaan tomo rell|undertow|"
+ },
+ {
+  "input": {
+   "title": "Premiere: B1 - Halvard - Salt Of The Earth [BKDX04]",
+   "uploader": "drumhaus",
+   "artist_hint": null,
+   "duration_s": 472
+  },
+  "artist": "Halvard",
+  "title": "Salt Of The Earth",
+  "mix": null,
+  "kind": "track",
+  "reason": null,
+  "key": "halvard|salt of the earth|"
+ },
+ {
+  "input": {
+   "title": "Premiere: A1 - Unknown Artist - Merci Bien [RCHD001]",
+   "uploader": "drumhaus",
+   "artist_hint": null,
+   "duration_s": 371
+  },
+  "artist": "Unknown Artist",
+  "title": "Merci Bien",
+  "mix": null,
+  "kind": "track",
+  "reason": null,
+  "key": "unknown artist|merci bien|"
+ },
+ {
+  "input": {
+   "title": "[FREE DOWNLOAD] Velka Orbit - Glass Hours (HALVARD EDIT)",
+   "uploader": "HALVARD",
+   "artist_hint": null,
+   "duration_s": 361
+  },
+  "artist": "Velka Orbit",
+  "title": "Glass Hours",
+  "mix": "HALVARD EDIT",
+  "kind": "track",
+  "reason": null,
+  "key": "velka orbit|glass hours|halvard edit"
+ },
+ {
+  "input": {
+   "title": "Tomo Rell - Coldwater (KESTA Edit) [Free DL]",
+   "uploader": "KESTA",
+   "artist_hint": null,
+   "duration_s": 352
+  },
+  "artist": "Tomo Rell",
+  "title": "Coldwater",
+  "mix": "KESTA Edit",
+  "kind": "track",
+  "reason": null,
+  "key": "tomo rell|coldwater|kesta edit"
+ },
+ {
+  "input": {
+   "title": "Dusk Arcade - 1996 (Original Mix)[Frostline - FRST001]",
+   "uploader": "Frostline",
+   "artist_hint": "Dusk Arcade",
+   "duration_s": 325
+  },
+  "artist": "Dusk Arcade",
+  "title": "1996",
+  "mix": null,
+  "kind": "track",
+  "reason": null,
+  "key": "dusk arcade|1996|"
+ },
+ {
+  "input": {
+   "title": "Ilse Varga - Ember - Northdock - NDK1273",
+   "uploader": "Northdock",
+   "artist_hint": null,
+   "duration_s": 1140
+  },
+  "artist": "Ilse Varga",
+  "title": "Ember",
+  "mix": null,
+  "kind": "track",
+  "reason": null,
+  "key": "ilse varga|ember|"
+ },
+ {
+  "input": {
+   "title": "OP012 // Pell Marrow - Tunneler",
+   "uploader": "Of Courtyards",
+   "artist_hint": "Of Courtyards",
+   "duration_s": 712
+  },
+  "artist": "Pell Marrow",
+  "title": "Tunneler",
+  "mix": null,
+  "kind": "track",
+  "reason": null,
+  "key": "pell marrow|tunneler|"
+ },
+ {
+  "input": {
+   "title": "░ | A1. Sorrel Vane - Something Kind",
+   "uploader": "S P A C E",
+   "artist_hint": "SORREL VANE",
+   "duration_s": 431
+  },
+  "artist": "Sorrel Vane",
+  "title": "Something Kind",
+  "mix": null,
+  "kind": "track",
+  "reason": null,
+  "key": "sorrel vane|something kind|"
+ },
+ {
+  "input": {
+   "title": "Some Blog Exclusive: Wren Avalon - Gatehouse (Ostrava Rave Edit)FREE DL",
+   "uploader": "Some Blog",
+   "artist_hint": null,
+   "duration_s": 339
+  },
+  "artist": "Wren Avalon",
+  "title": "Gatehouse",
+  "mix": "Ostrava Rave Edit",
+  "kind": "track",
+  "reason": null,
+  "key": "wren avalon|gatehouse|ostrava rave edit"
+ },
+ {
+  "input": {
+   "title": "Premiere : Lio Marsh - Universe C (ALTX003)",
+   "uploader": "Deepfield",
+   "artist_hint": "Deepfield",
+   "duration_s": 427
+  },
+  "artist": "Lio Marsh",
+  "title": "Universe C",
+  "mix": null,
+  "kind": "track",
+  "reason": null,
+  "key": "lio marsh|universe c|"
+ },
+ {
+  "input": {
+   "title": "Rusk Fenner - Frost flow [GRIMOIRE HEAVY EDIT FREE DL]",
+   "uploader": "GRIMOIRE",
+   "artist_hint": "GRIMOIRE",
+   "duration_s": 147
+  },
+  "artist": "Rusk Fenner",
+  "title": "Frost flow",
+  "mix": "GRIMOIRE HEAVY EDIT",
+  "kind": "track",
+  "reason": null,
+  "key": "rusk fenner|frost flow|grimoire heavy edit"
+ },
+ {
+  "input": {
+   "title": "Premiere: Nadia Ross ‘Mono’",
+   "uploader": "musicmag",
+   "artist_hint": "Nadia Ross",
+   "duration_s": 330
+  },
+  "artist": "Nadia Ross",
+  "title": "Mono",
+  "mix": null,
+  "kind": "track",
+  "reason": null,
+  "key": "nadia ross|mono|"
+ },
+ {
+  "input": {
+   "title": "сутрин/вечер (Fieldwork Remix) [Contest Winner]",
+   "uploader": "Fieldwork",
+   "artist_hint": "Ana Petrova",
+   "duration_s": 205
+  },
+  "artist": "Ana Petrova",
+  "title": "сутрин/вечер",
+  "mix": "Fieldwork Remix",
+  "kind": "track",
+  "reason": null,
+  "key": "ana petrova|сутрин вечер|fieldwork remix"
+ },
+ {
+  "input": {
+   "title": "Kai Sato_Moonlit Parade(oren vale Remix)",
+   "uploader": "OREN VALE",
+   "artist_hint": null,
+   "duration_s": 305
+  },
+  "artist": "Kai Sato",
+  "title": "Moonlit Parade",
+  "mix": "oren vale Remix",
+  "kind": "track",
+  "reason": null,
+  "key": "kai sato|moonlit parade|oren vale remix"
+ },
+ {
+  "input": {
+   "title": "N O C T U  R N E (demo)",
+   "uploader": "ARDEN",
+   "artist_hint": null,
+   "duration_s": 132
+  },
+  "artist": "ARDEN",
+  "title": "NOCTURNE",
+  "mix": null,
+  "kind": "track",
+  "reason": null,
+  "key": "arden|nocturne|"
+ },
+ {
+  "input": {
+   "title": "Lattice",
+   "uploader": "Brumal",
+   "artist_hint": null,
+   "duration_s": 123
+  },
+  "artist": "Brumal",
+  "title": "Lattice",
+  "mix": null,
+  "kind": "track",
+  "reason": null,
+  "key": "brumal|lattice|"
+ },
+ {
+  "input": {
+   "title": "Silence ( Get Out Of Here )",
+   "uploader": "Tarn",
+   "artist_hint": "Tarn",
+   "duration_s": 372
+  },
+  "artist": "Tarn",
+  "title": "Silence (Get Out Of Here)",
+  "mix": null,
+  "kind": "track",
+  "reason": null,
+  "key": "tarn|silence get out of here|"
+ },
+ {
+  "input": {
+   "title": "Pulse Tape '98 (Free D/L)",
+   "uploader": "Odo Finch",
+   "artist_hint": "Odo Finch",
+   "duration_s": 284
+  },
+  "artist": "Odo Finch",
+  "title": "Pulse Tape '98",
+  "mix": null,
+  "kind": "track",
+  "reason": null,
+  "key": "odo finch|pulse tape 98|"
+ },
+ {
+  "input": {
+   "title": "Cobalt Season",
+   "uploader": "Veil Sato - Topic",
+   "artist_hint": null,
+   "duration_s": 412
+  },
+  "artist": "Veil Sato",
+  "title": "Cobalt Season",
+  "mix": null,
+  "kind": "track",
+  "reason": null,
+  "key": "veil sato|cobalt season|"
+ },
+ {
+  "input": {
+   "title": "Mara Lindqvist - Slowburn (Official Video)",
+   "uploader": "Mara Lindqvist",
+   "artist_hint": null,
+   "duration_s": 195
+  },
+  "artist": "Mara Lindqvist",
+  "title": "Slowburn",
+  "mix": null,
+  "kind": "track",
+  "reason": null,
+  "key": "mara lindqvist|slowburn|"
+ },
+ {
+  "input": {
+   "title": "Mara Lindqvist - Slowburn (Pell Marrow Edit)",
+   "uploader": "Pell Marrow",
+   "artist_hint": "Pell Marrow",
+   "duration_s": 616
+  },
+  "artist": "Mara Lindqvist",
+  "title": "Slowburn",
+  "mix": "Pell Marrow Edit",
+  "kind": "track",
+  "reason": null,
+  "key": "mara lindqvist|slowburn|pell marrow edit"
+ },
+ {
+  "input": {
+   "title": "Odo Finch - Halftone",
+   "uploader": "Odo Finch",
+   "artist_hint": "Odo Finch",
+   "duration_s": 316
+  },
+  "artist": "Odo Finch",
+  "title": "Halftone",
+  "mix": null,
+  "kind": "track",
+  "reason": null,
+  "key": "odo finch|halftone|"
+ },
+ {
+  "input": {
+   "title": "Odo Finch - Yellow Kite",
+   "uploader": "Odo Finch",
+   "artist_hint": "Odo Finch",
+   "duration_s": 316
+  },
+  "artist": "Odo Finch",
+  "title": "Yellow Kite",
+  "mix": null,
+  "kind": "track",
+  "reason": null,
+  "key": "odo finch|yellow kite|"
+ },
+ {
+  "input": {
+   "title": "Copper Rain",
+   "uploader": "Odo Finch",
+   "artist_hint": null,
+   "duration_s": null
+  },
+  "artist": "Odo Finch",
+  "title": "Copper Rain",
+  "mix": null,
+  "kind": "track",
+  "reason": null,
+  "key": "odo finch|copper rain|"
+ },
+ {
+  "input": {
+   "title": "DSKA003 | Dusk Arcade 'Signal' EP [Vinyl / Digital]",
+   "uploader": "Dusk Kuts",
+   "artist_hint": "Dusk Arcade",
+   "duration_s": 440
+  },
+  "artist": "Dusk Arcade",
+  "title": "Signal",
+  "mix": null,
+  "kind": "release",
+  "reason": "looks like a whole release (EP/LP), not a single track",
+  "key": "dusk arcade|signal|"
+ },
+ {
+  "input": {
+   "title": "Brenn - Error 404 EP (forthcoming 21/3)",
+   "uploader": "Lowland Records",
+   "artist_hint": null,
+   "duration_s": 600
+  },
+  "artist": "Brenn",
+  "title": "Error 404 EP",
+  "mix": null,
+  "kind": "release",
+  "reason": "looks like a whole release (EP/LP), not a single track",
+  "key": "brenn|error 404 ep|"
+ },
+ {
+  "input": {
+   "title": "Arlo Wynn - Burning Down (Kesta Bootleg)",
+   "uploader": "Kesta",
+   "artist_hint": null,
+   "duration_s": 259
+  },
+  "artist": "Arlo Wynn",
+  "title": "Burning Down",
+  "mix": "Kesta Bootleg",
+  "kind": "track",
+  "reason": null,
+  "key": "arlo wynn|burning down|kesta bootleg"
+ },
+ {
+  "input": {
+   "title": "Fenna Hale - Give It Back (Wren Edit)",
+   "uploader": "ʀᴇɴ",
+   "artist_hint": null,
+   "duration_s": 389
+  },
+  "artist": "Fenna Hale",
+  "title": "Give It Back",
+  "mix": "Wren Edit",
+  "kind": "track",
+  "reason": null,
+  "key": "fenna hale|give it back|wren edit"
+ },
+ {
+  "input": {
+   "title": "Sela Drift - Kept Apart (Coldroom Edit)",
+   "uploader": "Coldroom",
+   "artist_hint": "Coldroom",
+   "duration_s": 553
+  },
+  "artist": "Sela Drift",
+  "title": "Kept Apart",
+  "mix": "Coldroom Edit",
+  "kind": "track",
+  "reason": null,
+  "key": "sela drift|kept apart|coldroom edit"
+ },
+ {
+  "input": {
+   "title": "Lio Marsh - Resin (Rhea Vos Remix) [LBR004]",
+   "uploader": "Lab Records",
+   "artist_hint": null,
+   "duration_s": 403
+  },
+  "artist": "Lio Marsh",
+  "title": "Resin",
+  "mix": "Rhea Vos Remix",
+  "kind": "track",
+  "reason": null,
+  "key": "lio marsh|resin|rhea vos remix"
+ },
+ {
+  "input": {
+   "title": "Tavi Ochre - Aerobix (Brenn Remix) [RFR]",
+   "uploader": "MAGNA AUDIO",
+   "artist_hint": "Tavi Ochre",
+   "duration_s": 312
+  },
+  "artist": "Tavi Ochre",
+  "title": "Aerobix",
+  "mix": "Brenn Remix",
+  "kind": "track",
+  "reason": null,
+  "key": "tavi ochre|aerobix|brenn remix"
+ },
+ {
+  "input": {
+   "title": "PREMIERE: Q. Lane - Sun Over Route 9 [Brass Theremin]",
+   "uploader": "Random Note Blog",
+   "artist_hint": null,
+   "duration_s": 257
+  },
+  "artist": "Q. Lane",
+  "title": "Sun Over Route 9",
+  "mix": null,
+  "kind": "track",
+  "reason": null,
+  "key": "q lane|sun over route 9|"
+ },
+ {
+  "input": {
+   "title": "PREMIERE: Unknown Artist - Space Cadette [Mantis]",
+   "uploader": "definitely party",
+   "artist_hint": null,
+   "duration_s": 431
+  },
+  "artist": "Unknown Artist",
+  "title": "Space Cadette",
+  "mix": null,
+  "kind": "track",
+  "reason": null,
+  "key": "unknown artist|space cadette|"
+ },
+ {
+  "input": {
+   "title": "PREMIERE: Zell - Afterimage (Grey Moth)",
+   "uploader": "Hypno Grooves",
+   "artist_hint": null,
+   "duration_s": 376
+  },
+  "artist": "Zell",
+  "title": "Afterimage (Grey Moth)",
+  "mix": null,
+  "kind": "track",
+  "reason": null,
+  "key": "zell|afterimage grey moth|"
+ },
+ {
+  "input": {
+   "title": "PREMIERE: Ilse Varga - Ambar (Oren Rmx)[Ediciones Norte]",
+   "uploader": "Moskal",
+   "artist_hint": "Ilse Varga",
+   "duration_s": 369
+  },
+  "artist": "Ilse Varga",
+  "title": "Ambar",
+  "mix": "Oren Rmx",
+  "kind": "track",
+  "reason": null,
+  "key": "ilse varga|ambar|oren rmx"
+ },
+ {
+  "input": {
+   "title": "[PREMIERE] Rnbx - Latchkey [DMX017]",
+   "uploader": "CRAZED",
+   "artist_hint": null,
+   "duration_s": 302
+  },
+  "artist": "Rnbx",
+  "title": "Latchkey",
+  "mix": null,
+  "kind": "track",
+  "reason": null,
+  "key": "rnbx|latchkey|"
+ },
+ {
+  "input": {
+   "title": "B1. Faceless - Ix_4 [IXOL001] (Snippet)",
+   "uploader": "IXOL",
+   "artist_hint": "IXOL",
+   "duration_s": 92
+  },
+  "artist": "Faceless",
+  "title": "Ix 4",
+  "mix": null,
+  "kind": "track",
+  "reason": null,
+  "key": "faceless|ix 4|"
+ },
+ {
+  "input": {
+   "title": "Rhea Vos - Strobe [RAWC2]",
+   "uploader": "RAWC",
+   "artist_hint": "Rhea Vos",
+   "duration_s": 432
+  },
+  "artist": "Rhea Vos",
+  "title": "Strobe",
+  "mix": null,
+  "kind": "track",
+  "reason": null,
+  "key": "rhea vos|strobe|"
+ },
+ {
+  "input": {
+   "title": "Simula - Optimal Drift (Label.300)",
+   "uploader": "Vault Records",
+   "artist_hint": null,
+   "duration_s": 309
+  },
+  "artist": "Simula",
+  "title": "Optimal Drift",
+  "mix": null,
+  "kind": "track",
+  "reason": null,
+  "key": "simula|optimal drift|"
+ },
+ {
+  "input": {
+   "title": "OPENR004 – B2. Unknown – Unknown 04",
+   "uploader": "OPENR",
+   "artist_hint": null,
+   "duration_s": 150
+  },
+  "artist": "Unknown",
+  "title": "Unknown 04",
+  "mix": null,
+  "kind": "track",
+  "reason": null,
+  "key": "unknown|unknown 04|"
+ },
+ {
+  "input": {
+   "title": "K▲RN - Evt7",
+   "uploader": "K ▲ R N",
+   "artist_hint": null,
+   "duration_s": 540
+  },
+  "artist": "K▲RN",
+  "title": "Evt7",
+  "mix": null,
+  "kind": "track",
+  "reason": null,
+  "key": "k rn|evt7|"
+ },
+ {
+  "input": {
+   "title": "KRN - Ancestral Rooms [SC CUT]",
+   "uploader": "K ▲ R N",
+   "artist_hint": "K ▲ R N",
+   "duration_s": 268
+  },
+  "artist": "KRN",
+  "title": "Ancestral Rooms",
+  "mix": null,
+  "kind": "track",
+  "reason": null,
+  "key": "krn|ancestral rooms|"
+ },
+ {
+  "input": {
+   "title": "Brumal - Kovic101 (v2)",
+   "uploader": "Brumal",
+   "artist_hint": "Brumal",
+   "duration_s": 366
+  },
+  "artist": "Brumal",
+  "title": "Kovic101",
+  "mix": null,
+  "kind": "track",
+  "reason": null,
+  "key": "brumal|kovic101|"
+ },
+ {
+  "input": {
+   "title": "OP013 // Pell Marrow - Transpositor",
+   "uploader": "Of Courtyards",
+   "artist_hint": "Of Courtyards",
+   "duration_s": 712
+  },
+  "artist": "Pell Marrow",
+  "title": "Transpositor",
+  "mix": null,
+  "kind": "track",
+  "reason": null,
+  "key": "pell marrow|transpositor|"
+ },
+ {
+  "input": {
+   "title": "#02 - Brumal",
+   "uploader": "Bloem Radio",
+   "artist_hint": null,
+   "duration_s": 360
+  },
+  "artist": "Bloem Radio",
+  "title": "Brumal",
+  "mix": null,
+  "kind": "track",
+  "reason": null,
+  "key": "bloem radio|brumal|"
+ },
+ {
+  "input": {
+   "title": "1998",
+   "uploader": "Odo Finch",
+   "artist_hint": null,
+   "duration_s": null
+  },
+  "artist": "Odo Finch",
+  "title": "1998",
+  "mix": null,
+  "kind": "track",
+  "reason": null,
+  "key": "odo finch|1998|"
+ },
+ {
+  "input": {
+   "title": "I'll Show You",
+   "uploader": "Drew Allard",
+   "artist_hint": "CASSEL",
+   "duration_s": 251
+  },
+  "artist": "CASSEL",
+  "title": "I'll Show You",
+  "mix": null,
+  "kind": "track",
+  "reason": null,
+  "key": "cassel|i ll show you|"
+ },
+ {
+  "input": {
+   "title": "Grey Moth - The Inversion' (Some Alias aka Rook & Pell of Dynamo II [RM]",
+   "uploader": "Rook of Grey Records",
+   "artist_hint": null,
+   "duration_s": 255
+  },
+  "artist": "Grey Moth",
+  "title": "The Inversion",
+  "mix": null,
+  "kind": "track",
+  "reason": null,
+  "key": "grey moth|the inversion|"
+ },
+ {
+  "input": {
+   "title": "WhoWeAre: виктор - 4417.2023",
+   "uploader": "whoweare",
+   "artist_hint": "whoweare",
+   "duration_s": 288
+  },
+  "artist": "WhoWeAre: виктор",
+  "title": "4417.2023",
+  "mix": null,
+  "kind": "track",
+  "reason": null,
+  "key": "whoweare виктор|4417 2023|"
+ },
+ {
+  "input": {
+   "title": "carrow - moth effect",
+   "uploader": "tripwire",
+   "artist_hint": null,
+   "duration_s": 450
+  },
+  "artist": "carrow",
+  "title": "moth effect",
+  "mix": null,
+  "kind": "track",
+  "reason": null,
+  "key": "carrow|moth effect|"
+ },
+ {
+  "input": {
+   "title": "harakiri dawn",
+   "uploader": "Omara",
+   "artist_hint": null,
+   "duration_s": 200
+  },
+  "artist": "Omara",
+  "title": "harakiri dawn",
+  "mix": null,
+  "kind": "track",
+  "reason": null,
+  "key": "omara|harakiri dawn|"
+ },
+ {
+  "input": {
+   "title": "Gate Line",
+   "uploader": "Tarn",
+   "artist_hint": "Tarn",
+   "duration_s": 372
+  },
+  "artist": "Tarn",
+  "title": "Gate Line",
+  "mix": null,
+  "kind": "track",
+  "reason": null,
+  "key": "tarn|gate line|"
+ },
+ {
+  "input": {
+   "title": "Sela Drift - Keep The Motion",
+   "uploader": "Sela Drift",
+   "artist_hint": "Sela Drift",
+   "duration_s": 377
+  },
+  "artist": "Sela Drift",
+  "title": "Keep The Motion",
+  "mix": null,
+  "kind": "track",
+  "reason": null,
+  "key": "sela drift|keep the motion|"
+ },
+ {
+  "input": {
+   "title": "S T R O B O S K O P",
+   "uploader": "ZDRX",
+   "artist_hint": null,
+   "duration_s": 199
+  },
+  "artist": "ZDRX",
+  "title": "STROBOSKOP",
+  "mix": null,
+  "kind": "track",
+  "reason": null,
+  "key": "zdrx|stroboskop|"
+ },
+ {
+  "input": {
+   "title": "Ilse Varga - Live at Last World 2014",
+   "uploader": "Ilse Varga",
+   "artist_hint": null,
+   "duration_s": 1770
+  },
+  "artist": "Ilse Varga",
+  "title": "Live at Last World 2014",
+  "mix": null,
+  "kind": "set",
+  "reason": "29 min long — probably a mix or set",
+  "key": "ilse varga|live at last world 2014|"
+ },
+ {
+  "input": {
+   "title": "Fantasy Isle 2014 Warmup Mix",
+   "uploader": "Hardkore",
+   "artist_hint": null,
+   "duration_s": 6037
+  },
+  "artist": "Hardkore",
+  "title": "Fantasy Isle 2014 Warmup Mix",
+  "mix": null,
+  "kind": "set",
+  "reason": "100 min long — probably a mix or set",
+  "key": "hardkore|fantasy isle 2014 warmup mix|"
+ },
+ {
+  "input": {
+   "title": "Rhea opening set @ Kesselhaus 11.05.2019",
+   "uploader": "[кессель]",
+   "artist_hint": null,
+   "duration_s": 6800
+  },
+  "artist": "[кессель]",
+  "title": "Rhea opening set @ Kesselhaus 11.05.2019",
+  "mix": null,
+  "kind": "set",
+  "reason": "113 min long — probably a mix or set",
+  "key": "кессель|rhea opening set kesselhaus 11 05 2019|"
+ },
+ {
+  "input": {
+   "title": "unknown artist // dustbin 301",
+   "uploader": "dustbin",
+   "artist_hint": null,
+   "duration_s": 3780
+  },
+  "artist": "unknown artist",
+  "title": "dustbin 301",
+  "mix": null,
+  "kind": "set",
+  "reason": "63 min long — probably a mix or set",
+  "key": "unknown artist|dustbin 301|"
+ },
+ {
+  "input": {
+   "title": "unknown artist // dustbin 302",
+   "uploader": "dustbin",
+   "artist_hint": null,
+   "duration_s": 5100
+  },
+  "artist": "unknown artist",
+  "title": "dustbin 302",
+  "mix": null,
+  "kind": "set",
+  "reason": "85 min long — probably a mix or set",
+  "key": "unknown artist|dustbin 302|"
+ },
+ {
+  "input": {
+   "title": "Exit Ramp Podcast: Lena Dorn",
+   "uploader": "Exit Ramp",
+   "artist_hint": null,
+   "duration_s": 3840
+  },
+  "artist": "Exit Ramp",
+  "title": "Exit Ramp Podcast: Lena Dorn",
+  "mix": null,
+  "kind": "set",
+  "reason": "64 min long — probably a mix or set",
+  "key": "exit ramp|exit ramp podcast lena dorn|"
+ },
+ {
+  "input": {
+   "title": "Soft Hours Guest Selections | marisol",
+   "uploader": "Soft Hours",
+   "artist_hint": null,
+   "duration_s": 3660
+  },
+  "artist": "Soft Hours Guest Selections",
+  "title": "marisol",
+  "mix": null,
+  "kind": "set",
+  "reason": "61 min long — probably a mix or set",
+  "key": "soft hours guest selections|marisol|"
+ },
+ {
+  "input": {
+   "title": "J-Far @ Feed the Night / Canal Radio",
+   "uploader": "J-FAR",
+   "artist_hint": null,
+   "duration_s": 4080
+  },
+  "artist": "J-FAR",
+  "title": "J-Far @ Feed the Night / Canal Radio",
+  "mix": null,
+  "kind": "set",
+  "reason": "68 min long — probably a mix or set",
+  "key": "j far|j far feed the night canal radio|"
+ },
+ {
+  "input": {
+   "title": "Night Lab presents: January Chart 2021",
+   "uploader": "NLB",
+   "artist_hint": "NLB",
+   "duration_s": 3180
+  },
+  "artist": "NLB",
+  "title": "January Chart 2021",
+  "mix": null,
+  "kind": "set",
+  "reason": "53 min long — probably a mix or set",
+  "key": "nlb|january chart 2021|"
+ },
+ {
+  "input": {
+   "title": "Heavy Low: reclaim",
+   "uploader": "heavylow",
+   "artist_hint": null,
+   "duration_s": 24538
+  },
+  "artist": "heavylow",
+  "title": "Heavy Low: reclaim",
+  "mix": null,
+  "kind": "set",
+  "reason": "408 min long — probably a mix or set",
+  "key": "heavylow|heavy low reclaim|"
+ },
+ {
+  "input": {
+   "title": "Mixed G.O.D // Calla",
+   "uploader": "G.O.D.",
+   "artist_hint": null,
+   "duration_s": 3720
+  },
+  "artist": "Mixed G.O.D",
+  "title": "Calla",
+  "mix": null,
+  "kind": "set",
+  "reason": "62 min long — probably a mix or set",
+  "key": "mixed g o d|calla|"
+ },
+ {
+  "input": {
+   "title": "qrst. at Бункер w/ Lesk",
+   "uploader": "qrst.",
+   "artist_hint": null,
+   "duration_s": 9000
+  },
+  "artist": "qrst.",
+  "title": "qrst. at Бункер w/ Lesk",
+  "mix": null,
+  "kind": "set",
+  "reason": "150 min long — probably a mix or set",
+  "key": "qrst|qrst at бункер w lesk|"
+ },
+ {
+  "input": {
+   "title": "Calla @ Seawaves 26 - Part 1",
+   "uploader": "Calla",
+   "artist_hint": null,
+   "duration_s": 4260
+  },
+  "artist": "Calla @ Seawaves 26",
+  "title": "Part 1",
+  "mix": null,
+  "kind": "set",
+  "reason": "71 min long — probably a mix or set",
+  "key": "calla seawaves 26|part 1|"
+ },
+ {
+  "input": {
+   "title": "Jon Ferris - Global Grooves 198 (+ DEKA)",
+   "uploader": "jonferris",
+   "artist_hint": null,
+   "duration_s": 7200
+  },
+  "artist": "Jon Ferris",
+  "title": "Global Grooves 198 (+ DEKA)",
+  "mix": null,
+  "kind": "set",
+  "reason": "120 min long — probably a mix or set",
+  "key": "jon ferris|global grooves 198 deka|"
+ }
+]

@@ -1,20 +1,22 @@
 @echo off
-rem Double-click to start unz-unz. The first start installs what it needs (a few minutes).
+rem Double-click to start unz-unz. The first start builds it (several minutes).
 title unz-unz
 cd /d "%~dp0"
-set "PATH=%USERPROFILE%\.local\bin;%PATH%"
-where uv >nul 2>nul
+set "PATH=%USERPROFILE%\.cargo\bin;%PATH%"
+where cargo >nul 2>nul
 if errorlevel 1 (
-  echo Installing uv, which sets up Python for unz-unz...
-  powershell -NoProfile -ExecutionPolicy ByPass -Command "irm https://astral.sh/uv/install.ps1 | iex"
-)
-where uv >nul 2>nul
-if errorlevel 1 (
-  echo Could not install uv. See https://docs.astral.sh/uv/ and try again.
+  echo unz-unz is built with Rust, which is not installed yet.
+  echo Install it from https://rustup.rs and accept the Visual Studio build tools it offers,
+  echo then double-click this file again.
+  start "" https://rustup.rs
   pause
   exit /b 1
 )
-uv run unz start
-echo.
-echo unz-unz has stopped.
-pause
+echo Building unz-unz (only slow the first time)...
+cargo build --release -p unz-app
+if errorlevel 1 (
+  echo The build failed; see the messages above.
+  pause
+  exit /b 1
+)
+start "" "target\release\unz-unz.exe"

@@ -1,0 +1,46 @@
+# Learning Rust from unz-unz
+
+Short notes on the Rust in this project, written while it's being built. Each one is a
+concept as it actually appears in our code: what it is, the C/C++ idea it's closest to,
+links to the exact lines, and an optional exercise you can do in 10–15 minutes.
+
+Read them in order; each takes about five minutes.
+
+| # | Topic | Where it shows up |
+|---|---|---|
+| 1 | [Cargo, crates and the workspace](01-workspace.md) | `Cargo.toml`, `crates/` |
+| 2 | [Enums and `match`](02-enums-and-match.md) | track statuses |
+| 3 | [Errors: `Result`, `?` and `anyhow`](03-errors.md) | opening the database |
+| 4 | [Ownership and borrowing](04-ownership-and-borrowing.md) | a real compile error we hit |
+| 5 | [serde: settings from TOML, env and the database](05-serde.md) | `config.rs` |
+| 6 | [Closures, statics and regexes](06-closures-and-statics.md) | the title parser |
+| 7 | [GPUI: entities, contexts and async](07-gpui.md) | the app window |
+| 8 | [Traits, fakes and threads](08-traits-and-threads.md) | the pipeline and the worker |
+| 9 | [Blocking code in an async UI](09-blocking-code-in-an-async-ui.md) | actions, cover art, the Windows build |
+
+## Running things
+
+```sh
+cargo test                  # all tests (core logic; fast)
+cargo run -p unz-app        # the desktop app, from the repository root
+cargo clippy                # extra lints: worth reading, often teaches idioms
+
+# rebuild and restart the app whenever a .rs file is saved
+# (once: cargo install watchexec-cli)
+watchexec -r -e rs -- cargo run -p unz-app
+```
+
+The first build takes a few minutes (it compiles GPUI). After that, rebuilds take seconds.
+
+## Exercises
+
+Each note ends with one. They are real improvements, sized to be finished in one sitting,
+and each comes with a way to know you're done (usually a test that passes). Nothing breaks
+if you skip them.
+
+## Further reading
+
+- [The Rust Book](https://doc.rust-lang.org/book/): the official guide. The chapter
+  numbers in these notes refer to it.
+- [Rust by Example](https://doc.rust-lang.org/rust-by-example/): the same topics as small programs.
+- [GPUI Kit docs](https://gpui-kit.com): the UI library.

@@ -1,0 +1,326 @@
+//! The window's root view: sidebar, header with the big button, and the page.
+
+use gpui_kit::assets::IconName; // the full Lucide catalogue; component::IconName has only the built-in ones
+use gpui_kit::component::button::{Button, ButtonRounded, ButtonVariants as _};
+use gpui_kit::component::sidebar::{Sidebar, SidebarFooter, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuItem};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, TitleBar, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _; // .when(..) and .when_some(..)
+use gpui_kit::*;
+use unz_core::config::Settings;
+use unz_core::db::Database;
+use unz_core::models::TrackStatus;
+use unz_core::slskd_manager::Status as SlskdStatus;
+
+use crate::data::{AppData, WorkState};
+use crate::overview::{OpenSettings, OverviewPage};
+use crate::player::{OpenTrack, PlayerBar};
+use crate::settings_page::SettingsPage;
+use crate::sources::SourcesPage;
+use crate::track_page::{GoBack, TrackPage};
+use crate::tracks::TracksView;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Overview,
+    Tracks,
+    Review,
+    Sources,
+    Settings,
+    Track,
+}
+
+impl Page {
+    fn title(self) -> &'static str {
+        match self {
+            Page::Overview => "Overview",
+            Page::Tracks => "Tracks",
+            Page::Review => "Review",
+            Page::Sources => "Sources",
+            Page::Settings => "Settings",
+            Page::Track => "Track",
+        }
+    }
+}
+
+pub struct Workspace {
+    data: Entity<AppData>,
+    overview: Entity<OverviewPage>,
+    tracks: Entity<TracksView>,
+    sources: Entity<SourcesPage>,
+    settings: Entity<SettingsPage>,
+    track: Entity<TrackPage>,
+    player: Entity<PlayerBar>,
+    page: Page,
+    /// Where "Back" on a track's page goes.
+    previous: Page,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Workspace {
+    pub fn new(settings: Settings, db: Database, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let data = cx.new(|cx| AppData::new(settings, db, cx));
+        let overview = cx.new(|cx| OverviewPage::new(data.clone(), cx));
+        let player = cx.new(|cx| PlayerBar::new(window, cx));
+        let tracks = cx.new(|cx| TracksView::new(data.clone(), player.clone(), window, cx));
+        let sources = cx.new(|cx| SourcesPage::new(data.clone(), window, cx));
+        let settings = cx.new(|cx| SettingsPage::new(data.clone(), window, cx));
+        let track = cx.new(|cx| TrackPage::new(data.clone(), player.clone(), window, cx));
+        let subscriptions = vec![
+            // redraw the header when new data arrives
+            cx.observe(&data, |_, _, cx| cx.notify()),
+            cx.observe(&player, |_, _, cx| cx.notify()),
+            cx.subscribe(&overview, |this, _, e: &OpenTrack, cx| this.open_track(e.0, cx)),
+            cx.subscribe(&tracks, |this, _, e: &OpenTrack, cx| this.open_track(e.0, cx)),
+            cx.subscribe(&player, |this, _, e: &OpenTrack, cx| this.open_track(e.0, cx)),
+            cx.subscribe(&overview, |this, _, _: &OpenSettings, cx| this.open(Page::Settings, cx)),
+            cx.subscribe(&track, |this, _, _: &GoBack, cx| {
+                let back = this.previous;
+                this.open(back, cx);
+            }),
+        ];
+        Workspace {
+            data,
+            overview,
+            tracks,
+            sources,
+            settings,
+            track,
+            player,
+            page: Page::Overview,
+            previous: Page::Overview,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn open_track(&mut self, id: i64, cx: &mut Context<Self>) {
+        self.track.update(cx, |t, cx| t.open(id, cx));
+        if self.page != Page::Track {
+            self.previous = self.page;
+        }
+        self.page = Page::Track;
+        cx.notify();
+    }
+
+    fn open(&mut self, page: Page, cx: &mut Context<Self>) {
+        // "Review" is the track list filtered to the tracks waiting for a pick
+        match page {
+            Page::Review => self
+                .tracks
+                .update(cx, |t, cx| t.set_filter(Some(TrackStatus::NeedsReview), cx)),
+            Page::Tracks if self.page == Page::Review => self.tracks.update(cx, |t, cx| t.set_filter(None, cx)),
+            _ => {}
+        }
+        if page == Page::Settings && self.page != Page::Settings {
+            // show the saved values, not what was typed and left last time
+            self.settings.update(cx, |s, cx| s.mark_stale(cx));
+        }
+        self.page = page;
+        cx.notify();
+    }
+
+    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        // Copy the two numbers out: `snapshot` borrows `cx` for reading, and the
+        // menu items below need `cx` for writing (cx.listener), which can't overlap.
+        let snapshot = self.data.read(cx).snapshot();
+        let (review, total) = (snapshot.count(TrackStatus::NeedsReview), snapshot.tracks.len());
+        let item = |page: Page, icon: IconName, cx: &mut Context<Self>| {
+            SidebarMenuItem::new(page.title())
+                .icon(icon)
+                .active(self.page == page)
+                .on_click(cx.listener(move |this, _, _, cx| this.open(page, cx)))
+        };
+        let menu = SidebarMenu::new()
+            .child(item(Page::Overview, IconName::LayoutDashboard, cx))
+            .child(item(Page::Tracks, IconName::ListMusic, cx))
+            .child(item(Page::Review, IconName::Inbox, cx).suffix(move |_, _| {
+                // the number of tracks waiting, like an unread count
+                div().text_xs().when(review > 0, |d| d.child(review.to_string()))
+            }))
+            .child(item(Page::Sources, IconName::Rss, cx))
+            .child(item(Page::Settings, IconName::Settings, cx));
+        Sidebar::new("sidebar")
+            .collapsible(false)
+            .header(
+                SidebarHeader::new().child(
+                    h_flex()
+                        .gap_3()
+                        .child(img(crate::assets::LOGO).size(px(40.)).flex_none())
+                        .child(
+                            div()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(cx.theme().primary)
+                                .child("unz-unz"),
+                        ),
+                ),
+            )
+            .child(SidebarGroup::new("Library").child(menu))
+            .footer(
+                SidebarFooter::new().child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!("{total} tracks")),
+                ),
+            )
+    }
+
+    /// One line about the worker and slskd, when this app runs them; `true` = a problem.
+    fn engine_status(&self, cx: &App) -> Option<(String, bool)> {
+        let snapshot = self.data.read(cx).snapshot();
+        let (worker, slskd) = (snapshot.worker.as_ref()?, snapshot.slskd.as_ref()?);
+        if let Some(error) = &worker.last_error {
+            return Some((error.clone(), true));
+        }
+        if !slskd.warning.is_empty() {
+            return Some((slskd.warning.clone(), true));
+        }
+        if !slskd.ready() {
+            let progress = if slskd.progress > 0.0 && slskd.progress < 1.0 {
+                format!(" {:.0}%", slskd.progress * 100.0)
+            } else {
+                String::new()
+            };
+            let failed = slskd.status == SlskdStatus::Error;
+            return Some((format!("Soulseek: {}{progress}", slskd.message), failed));
+        }
+        let last = unz_core::activity::recent(1).into_iter().next().map(|e| e.message);
+        Some((last.unwrap_or_else(|| "Soulseek connected".into()), false))
+    }
+
+    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let state = self.data.read(cx).snapshot().work_state();
+        let (icon, label, tip) = match state {
+            WorkState::Running => (IconName::Pause, "running", "Pause syncing and downloading"),
+            WorkState::Paused => (IconName::Play, "paused", "Resume syncing and downloading"),
+            WorkState::PartlyPaused => (IconName::Play, "partly paused", "Resume syncing and downloading"),
+        };
+        let toggle = Button::new("work-toggle")
+            .icon(icon)
+            .large()
+            .rounded(ButtonRounded::Size(px(20.)))
+            .tooltip(tip)
+            .on_click(cx.listener(|this, _, _, cx| this.data.update(cx, |data, cx| data.toggle_work(cx))));
+        let toggle = if state == WorkState::Running {
+            toggle
+        } else {
+            toggle.primary()
+        };
+        h_flex()
+            .h(px(64.))
+            .px_6()
+            .gap_4()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(
+                div()
+                    .text_xl()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(self.page.title()),
+            )
+            .child(div().flex_1())
+            .when_some(self.engine_status(cx), |row, (text, problem)| {
+                let color = if problem {
+                    cx.theme().yellow
+                } else {
+                    cx.theme().muted_foreground
+                };
+                row.child(div().max_w(px(420.)).truncate().text_xs().text_color(color).child(text))
+            })
+            .child(toggle)
+            .child(
+                div()
+                    .w(px(110.))
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(label),
+            )
+    }
+}
+
+impl Render for Workspace {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let data = self.data.read(cx);
+        let error = data.error().cloned();
+        let notice = data.notice().cloned();
+        let page: AnyElement = if !data.loaded() {
+            div()
+                .text_color(cx.theme().muted_foreground)
+                .child("Loading…")
+                .into_any_element()
+        } else {
+            match self.page {
+                Page::Overview => self.overview.clone().into_any_element(),
+                Page::Tracks | Page::Review => self.tracks.clone().into_any_element(),
+                Page::Sources => self.sources.clone().into_any_element(),
+                Page::Settings => self.settings.clone().into_any_element(),
+                Page::Track => self.track.clone().into_any_element(),
+            }
+        };
+        // the track table scrolls by itself; the other pages scroll as a whole
+        let body = if matches!(self.page, Page::Tracks | Page::Review) {
+            div().flex_1().min_h_0().p_6().child(page).into_any_element()
+        } else {
+            div()
+                .id(SharedString::from(format!("page-{}", self.page.title())))
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .p_6()
+                .child(page)
+                .into_any_element()
+        };
+
+        // the title bar (drag to move, double-click to maximize, window buttons), then the app
+        let title_bar = TitleBar::new(); // the name is already at the top of the sidebar
+        let main = h_flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(self.render_sidebar(cx))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(self.render_header(cx))
+                    .when_some(error, |this, error| {
+                        this.child(
+                            h_flex()
+                                .px_6()
+                                .py_2()
+                                .gap_3()
+                                .bg(cx.theme().danger.opacity(0.15))
+                                .text_color(cx.theme().danger)
+                                .child(div().flex_1().child(error))
+                                .child(
+                                    Button::new("dismiss-error")
+                                        .icon(IconName::X)
+                                        .ghost()
+                                        .xsmall()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.data.update(cx, |d, cx| d.dismiss_error(cx))
+                                        })),
+                                ),
+                        )
+                    })
+                    .when_some(notice, |this, notice| {
+                        this.child(
+                            div()
+                                .px_6()
+                                .py_2()
+                                .bg(cx.theme().green.opacity(0.12))
+                                .text_color(cx.theme().green)
+                                .child(notice),
+                        )
+                    })
+                    .child(body)
+                    .child(self.player.clone()),
+            );
+        v_flex()
+            .size_full()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .child(title_bar)
+            .child(main)
+    }
+}

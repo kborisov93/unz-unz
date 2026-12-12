@@ -1,7 +1,5 @@
-__pycache__/
-*.pyc
+# left over from the earlier Python version
 .venv/
-.pytest_cache/
 dist/
 
 # local config and secrets
@@ -10,3 +8,6 @@ config.toml
 
 # runtime data (db, slskd state, downloads, library)
 data/
+
+# Rust build output
+target/
