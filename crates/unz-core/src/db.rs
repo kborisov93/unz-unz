@@ -91,6 +91,8 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("tracks", "quality_accepted", "BOOLEAN DEFAULT 0"),
     ("downloads", "purpose", "VARCHAR"),
     ("file_analysis", "steep", "BOOLEAN"),
+    // when the track's picture was made (see `artwork`)
+    ("tracks", "art_at", "VARCHAR"),
 ];
 
 fn add_missing_columns(conn: &Connection) -> Result<()> {

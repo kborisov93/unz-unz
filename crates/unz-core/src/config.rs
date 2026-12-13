@@ -330,6 +330,8 @@ pub struct TaggingSettings {
     pub overwrite: bool,
     /// A personal Discogs token (discogs.com → Settings → Developers) for genres and styles.
     pub discogs_token: String,
+    /// A file without a cover gets the picture of the video or upload it came from.
+    pub embed_source_art: bool,
 }
 
 impl Default for TaggingSettings {
@@ -339,6 +341,7 @@ impl Default for TaggingSettings {
             online: true,
             overwrite: false,
             discogs_token: String::new(),
+            embed_source_art: true,
         }
     }
 }
@@ -409,6 +412,7 @@ pub const EDITABLE: &[&str] = &[
     "tagging.write_analysis",
     "tagging.online",
     "tagging.overwrite",
+    "tagging.embed_source_art",
     "tagging.discogs_token",
     "usb.target",
     "usb.device_library",

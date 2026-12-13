@@ -6,6 +6,8 @@
 //! changes. Changes run on a background thread too (see [`AppData::run`]), so a
 //! slow disk or network never freezes the window.
 
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -15,7 +17,7 @@ use gpui_kit::*;
 use unz_core::actions::{self, Now, SettingsForm};
 use unz_core::config::{self, Settings};
 use unz_core::db::Database;
-use unz_core::models::TrackStatus;
+use unz_core::models::{Track, TrackStatus};
 use unz_core::pipeline::Pipeline;
 use unz_core::slskd::SlskdClient;
 use unz_core::slskd_manager::{ManagerState, SlskdManager};
@@ -44,6 +46,41 @@ pub struct Snapshot {
     /// Only when the app runs the worker itself (see `Engine`).
     pub worker: Option<WorkerState>,
     pub slskd: Option<ManagerState>,
+    /// Track pictures the worker made (see `unz_core::artwork`), by track id.
+    pub art: Arc<HashMap<i64, PathBuf>>,
+}
+
+impl Snapshot {
+    /// The track's picture: the one made for it, else its source's link.
+    pub fn picture(&self, track: &Track) -> Option<ImageSource> {
+        match self.art.get(&track.id) {
+            Some(path) => Some(path.clone().into()),
+            None => track
+                .artwork_url
+                .clone()
+                .filter(|u| !u.is_empty())
+                .map(|u| SharedUri::from(u).into()),
+        }
+    }
+}
+
+/// The pictures in `data/cache/art`, by track id (`12.jpg`).
+fn pictures(settings: &Settings) -> HashMap<i64, PathBuf> {
+    let dir = unz_core::artwork::path(&settings.data_dir(), 0);
+    let Some(dir) = dir.parent().and_then(|d| std::fs::canonicalize(d).ok()) else {
+        return HashMap::new();
+    };
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return HashMap::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|e| {
+            let path = e.path();
+            let id = path.file_stem()?.to_str()?.parse().ok()?;
+            Some((id, path))
+        })
+        .collect()
 }
 
 /// The worker and slskd, run by this app.
@@ -130,6 +167,7 @@ fn load(db: &Database, base: &Settings) -> Result<Snapshot> {
         downloads_paused: settings.worker.downloads_paused,
         now: actions::now_playing(&conn)?,
         library: actions::library_stats(&conn)?,
+        art: Arc::new(pictures(&settings)),
         settings,
         worker: None,
         slskd: None,

@@ -433,6 +433,13 @@ impl Render for SettingsPage {
                 |f, v| f.overwrite_tags = v,
                 cx,
             ))
+            .child(check(
+                "embed-source-art",
+                "A file without a cover gets the picture of the video or upload it came from",
+                form.embed_source_art,
+                |f, v| f.embed_source_art = v,
+                cx,
+            ))
             .child(hint(
                 "A Discogs token adds genres and styles (discogs.com → Settings → Developers → Generate token):",
                 cx,

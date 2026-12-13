@@ -636,8 +636,8 @@ impl Render for TrackPage {
                 h_flex()
                     .gap_3()
                     .items_start()
-                    .when_some(t.artwork_url.clone(), |row, url| {
-                        row.child(img(url).size(px(72.)).rounded(theme.radius).flex_none())
+                    .when_some(self.data.read(cx).snapshot().picture(t), |row, picture| {
+                        row.child(img(picture).size(px(72.)).rounded(theme.radius).flex_none())
                     })
                     .child(
                         v_flex()

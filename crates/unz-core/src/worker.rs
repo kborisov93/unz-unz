@@ -234,6 +234,12 @@ fn run(
                     crate::pipeline::grade_file(pipe.conn(), &settings, &path, report)?;
                 }
             }
+            // one track picture per tick
+            if let Some(track_id) = crate::artwork::next_without_art(pipe.conn())?
+                && let Err(e) = crate::artwork::fill(pipe.conn(), &settings, &web, track_id)
+            {
+                log::info!("picture for track {track_id}: {e:#}");
+            }
             // one online lookup per tick (MusicBrainz allows one request a second)
             if settings.tagging.online
                 && let Some(track_id) = online::next_untagged(pipe.conn())?

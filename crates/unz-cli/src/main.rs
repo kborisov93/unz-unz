@@ -147,6 +147,9 @@ enum Command {
     /// Put the library on a USB stick for Pioneer players (no Rekordbox needed).
     #[command(subcommand)]
     Usb(UsbCommand),
+    /// Make each track's picture (the file's cover, else the source's picture; a file
+    /// without a cover gets that picture too). The worker does this by itself.
+    Artwork,
     /// Files that sound worse than they should, and the hunt for better versions.
     #[command(subcommand)]
     Quality(QualityCommand),
@@ -373,6 +376,23 @@ fn run(command: Command) -> Result<i32> {
             Ok(0)
         }
         Command::Quality(cmd) => quality_command(&db.connect()?, cmd),
+        Command::Artwork => {
+            let conn = db.connect()?;
+            let web = unz_core::tagging::online::UreqWeb::default();
+            let (mut made, mut none) = (0, 0);
+            while let Some(id) = unz_core::artwork::next_without_art(&conn)? {
+                match unz_core::artwork::fill(&conn, &s, &web, id) {
+                    Ok(Some(_)) => made += 1,
+                    Ok(None) => none += 1,
+                    Err(e) => {
+                        none += 1;
+                        println!("track {id}: {e:#}");
+                    }
+                }
+            }
+            println!("{made} pictures made, {none} tracks without one.");
+            Ok(0)
+        }
         Command::Usb(UsbCommand::Drives) => {
             let drives = rekordbox::usb::drives();
             if drives.is_empty() {

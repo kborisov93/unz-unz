@@ -839,7 +839,7 @@ impl<S: Soulseek> Pipeline<S> {
         )?;
         self.conn.execute(
             "UPDATE tracks SET status = 'imported', local_path = ?1, error = NULL, soulseek_user = ?2,
-                 soulseek_path = ?3, imported_at = ?4, updated_at = ?4
+                 soulseek_path = ?3, imported_at = ?4, updated_at = ?4, art_at = NULL
              WHERE id = ?5",
             params![dest.to_string_lossy(), username, filename, t, track_id],
         )?;

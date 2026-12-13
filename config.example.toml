@@ -87,6 +87,8 @@ sync_interval_min = 360 # re-read sources every 6 hours
 # online = true
 # replace tags that already have a value; false: only fill empty ones
 # overwrite = false
+# a file without a cover gets the picture of the video or upload it came from
+# embed_source_art = true
 # a personal Discogs token adds genres and styles
 # discogs_token = ""
 
