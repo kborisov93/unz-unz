@@ -1,7 +1,7 @@
 //! One track: where it came from, the files found on Soulseek with their scores,
 //! what was downloaded, and what you can do about it.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
@@ -13,6 +13,7 @@ use gpui_kit::*;
 use serde_json::Value;
 use unz_core::actions::{self, CandidateRow, TrackDetail};
 use unz_core::models::TrackStatus;
+use unz_core::quality;
 
 use crate::data::{AppData, ago, duration, local_time, size, status_chip};
 use crate::player::PlayerBar;
@@ -507,10 +508,39 @@ impl Render for TrackPage {
                     "Already in your library, so it was not downloaded.".into(),
                 ));
             }
+            let analysis = detail.analysis.as_ref();
+            if let Some(a) = analysis
+                && let Some(q) = &a.quality
+            {
+                let verdict = match q.as_str() {
+                    "fake" => "Fake",
+                    "suspect" => "Check by ear",
+                    "error" => "Could not be read",
+                    _ => "Good",
+                };
+                rows.push((
+                    "Quality".into(),
+                    format!("{verdict}: {}", a.quality_note.clone().unwrap_or_default()),
+                ));
+            }
+            let picture = quality::spectrogram_path(&self.data.read(cx).settings().data_dir(), Path::new(path));
+            let picture = picture.exists().then_some(picture);
             let tags = actions::sorted(&detail.file_tags);
             v_flex()
                 .gap_3()
                 .child(panel(cx).child(key_values(rows, cx)))
+                .when_some(picture, |col, picture| {
+                    col.child(
+                        panel(cx)
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child("Spectrum: time left to right, pitch bottom to top (0 to 22 kHz). A sharp flat edge near the top means sound was cut away by an MP3 encoder."),
+                            )
+                            .child(img(picture).w_full().h(px(200.)).rounded(px(4.))),
+                    )
+                })
                 .when(!tags.is_empty(), |row| {
                     row.child(
                         panel(cx)

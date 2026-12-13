@@ -234,6 +234,43 @@ CREATE TABLE IF NOT EXISTS library_files (
     UNIQUE (path)
 );
 CREATE INDEX IF NOT EXISTS ix_library_files_key ON library_files ("key");
+CREATE TABLE IF NOT EXISTS file_analysis (
+    path VARCHAR NOT NULL,
+    size INTEGER NOT NULL,
+    mtime FLOAT NOT NULL,
+    version INTEGER NOT NULL,
+    analyzed_at DATETIME NOT NULL,
+    error TEXT,
+    duration_s FLOAT,
+    cutoff_hz FLOAT,
+    quality VARCHAR,
+    quality_note TEXT,
+    bpm FLOAT,
+    grid_offset_s FLOAT,
+    "key" VARCHAR,
+    energy INTEGER,
+    loudness FLOAT,
+    waveform BLOB,
+    cues TEXT,
+    PRIMARY KEY (path)
+);
+CREATE TABLE IF NOT EXISTS track_meta (
+    track_id INTEGER NOT NULL,
+    field VARCHAR NOT NULL,
+    value TEXT NOT NULL,
+    origin VARCHAR NOT NULL,
+    status VARCHAR NOT NULL,
+    updated_at DATETIME NOT NULL,
+    PRIMARY KEY (track_id, field, origin),
+    FOREIGN KEY(track_id) REFERENCES tracks (id)
+);
+CREATE TABLE IF NOT EXISTS lookup_cache (
+    track_id INTEGER NOT NULL,
+    service VARCHAR NOT NULL,
+    fetched_at DATETIME NOT NULL,
+    result TEXT,
+    PRIMARY KEY (track_id, service)
+);
 CREATE TABLE IF NOT EXISTS app_settings (
     "key" VARCHAR NOT NULL,
     value TEXT NOT NULL,

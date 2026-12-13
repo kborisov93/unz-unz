@@ -1,12 +1,14 @@
 //! Everything unz-unz does that isn't drawing the window: the database,
-//! settings, title parsing, and (as the port continues) Soulseek matching,
-//! downloads and the library. The desktop app in `crates/unz-app` uses it.
+//! settings, title parsing, Soulseek matching, downloads, the library, audio
+//! checks and analysis, tags and Rekordbox export. The desktop app
+//! (`crates/unz-app`) and the command line (`crates/unz-cli`) use it.
 
 pub mod actions;
 pub mod activity;
 pub mod bandcamp;
 pub mod config;
 pub mod db;
+pub mod decode;
 pub mod fuzz;
 pub mod library;
 pub mod library_index;
@@ -15,6 +17,7 @@ pub mod models;
 pub mod normalize;
 pub mod pipeline;
 pub mod playlists;
+pub mod quality;
 pub mod slskd;
 pub mod slskd_manager;
 pub mod sources;

@@ -14,20 +14,12 @@
 //! Windows and macOS use cpal.
 
 use std::collections::VecDeque;
-use std::fs::File;
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 
-use anyhow::{Context as _, Result, anyhow};
-use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::{CODEC_TYPE_NULL, DecoderOptions};
-use symphonia::core::errors::Error as DecodeError;
-use symphonia::core::formats::{FormatOptions, SeekMode, SeekTo};
-use symphonia::core::io::MediaSourceStream;
-use symphonia::core::meta::MetadataOptions;
-use symphonia::core::probe::Hint;
-use symphonia::core::units::Time;
+use anyhow::Result;
+use unz_core::decode::{Decoder, Resampler};
 
 /// Always two channels out: mono is doubled, extra channels are dropped.
 const CHANNELS: usize = 2;
@@ -113,7 +105,7 @@ impl Player {
         let for_thread = shared.clone();
         thread::Builder::new()
             .name("audio-decoder".into())
-            .spawn(move || decoder.run(&for_thread))?;
+            .spawn(move || run(decoder, &for_thread))?;
         self.shared = Some(shared);
         self.output = Some(output);
         self.loaded = Some(Loaded {
@@ -195,185 +187,54 @@ fn ended(q: &Queue) -> bool {
 
 // ------------------------------------------------------------------ decoding
 
-struct Decoder {
-    format: Box<dyn symphonia::core::formats::FormatReader>,
-    decoder: Box<dyn symphonia::core::codecs::Decoder>,
-    track_id: u32,
-    rate: u32,
-    duration_s: Option<f64>,
-}
-
-impl Decoder {
-    fn open(path: &Path) -> Result<Decoder> {
-        let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
-        let stream = MediaSourceStream::new(Box::new(file), Default::default());
-        let mut hint = Hint::new();
-        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-            hint.with_extension(ext);
+/// Decodes until the end or a stop, keeping about a second queued.
+fn run(mut decoder: Decoder, shared: &Shared) {
+    let mut resampler: Option<Resampler> = None;
+    loop {
+        // wait until there's room, or something to do
+        let (seek, out_rate) = {
+            let mut q = shared.queue.lock().unwrap();
+            loop {
+                let room = q.samples.len() < (q.rate.max(1) as usize) * CHANNELS;
+                if q.stop || q.seek_to.is_some() || (room && !q.decoded_all) {
+                    break;
+                }
+                q = shared.wake.wait(q).unwrap();
+            }
+            if q.stop {
+                return;
+            }
+            (q.seek_to, q.rate)
+        };
+        if resampler.as_ref().is_none_or(|r| r.out_rate != out_rate) {
+            resampler = Some(Resampler::new(decoder.rate, out_rate));
         }
-        let probed = symphonia::default::get_probe()
-            .format(&hint, stream, &FormatOptions::default(), &MetadataOptions::default())
-            .with_context(|| format!("{} isn't a file we can play", path.display()))?;
-        let format = probed.format;
-        let track = format
-            .tracks()
-            .iter()
-            .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
-            .ok_or_else(|| anyhow!("no audio in {}", path.display()))?;
-        let params = &track.codec_params;
-        let rate = params.sample_rate.ok_or_else(|| anyhow!("unknown sample rate"))?;
-        let duration_s = params.n_frames.map(|n| n as f64 / rate as f64);
-        let decoder = symphonia::default::get_codecs()
-            .make(params, &DecoderOptions::default())
-            .context("no decoder for this format")?;
-        Ok(Decoder {
-            track_id: track.id,
-            format,
-            decoder,
-            rate,
-            duration_s,
-        })
-    }
+        let resampler = resampler.as_mut().unwrap();
 
-    /// Decodes until the end or a stop, keeping about a second queued.
-    fn run(mut self, shared: &Shared) {
-        let mut resampler: Option<Resampler> = None;
-        loop {
-            // wait until there's room, or something to do
-            let (seek, out_rate) = {
+        if let Some(target) = seek {
+            let actual = decoder.seek(target);
+            resampler.reset();
+            let mut q = shared.queue.lock().unwrap();
+            q.samples.clear();
+            q.base_secs = actual;
+            q.played_frames = 0;
+            q.decoded_all = false;
+            q.seek_to = None;
+            continue;
+        }
+
+        match decoder.next_frames() {
+            Ok(Some(frames)) => {
+                let out = resampler.process(&frames);
+                shared.queue.lock().unwrap().samples.extend(out);
+            }
+            Ok(None) => shared.queue.lock().unwrap().decoded_all = true,
+            Err(e) => {
                 let mut q = shared.queue.lock().unwrap();
-                loop {
-                    let room = q.samples.len() < (q.rate.max(1) as usize) * CHANNELS;
-                    if q.stop || q.seek_to.is_some() || (room && !q.decoded_all) {
-                        break;
-                    }
-                    q = shared.wake.wait(q).unwrap();
-                }
-                if q.stop {
-                    return;
-                }
-                (q.seek_to, q.rate)
-            };
-            if resampler.as_ref().is_none_or(|r| r.out_rate != out_rate) {
-                resampler = Some(Resampler::new(self.rate, out_rate));
-            }
-            let resampler = resampler.as_mut().unwrap();
-
-            if let Some(target) = seek {
-                let to = SeekTo::Time {
-                    time: Time::new(target as u64, target.fract()),
-                    track_id: Some(self.track_id),
-                };
-                let actual = match self.format.seek(SeekMode::Accurate, to) {
-                    Ok(seeked) => {
-                        self.decoder.reset();
-                        seeked.actual_ts as f64 / self.rate as f64
-                    }
-                    Err(_) => target, // past the end, or not seekable: just carry on
-                };
-                resampler.reset();
-                let mut q = shared.queue.lock().unwrap();
-                q.samples.clear();
-                q.base_secs = actual;
-                q.played_frames = 0;
-                q.decoded_all = false;
-                q.seek_to = None;
-                continue;
-            }
-
-            match self.next_frames() {
-                Ok(Some(frames)) => {
-                    let out = resampler.process(&frames);
-                    shared.queue.lock().unwrap().samples.extend(out);
-                }
-                Ok(None) => shared.queue.lock().unwrap().decoded_all = true,
-                Err(e) => {
-                    let mut q = shared.queue.lock().unwrap();
-                    q.error = Some(format!("{e:#}"));
-                    q.decoded_all = true;
-                }
+                q.error = Some(format!("{e:#}"));
+                q.decoded_all = true;
             }
         }
-    }
-
-    /// The next packet as interleaved stereo; `None` at the end of the file.
-    fn next_frames(&mut self) -> Result<Option<Vec<f32>>> {
-        loop {
-            let packet = match self.format.next_packet() {
-                Ok(p) => p,
-                Err(DecodeError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
-                Err(e) => return Err(e.into()),
-            };
-            if packet.track_id() != self.track_id {
-                continue;
-            }
-            let decoded = match self.decoder.decode(&packet) {
-                Ok(d) => d,
-                Err(DecodeError::DecodeError(_)) => continue, // a damaged packet: skip it
-                Err(e) => return Err(e.into()),
-            };
-            let spec = *decoded.spec();
-            let channels = spec.channels.count();
-            let mut buffer = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
-            buffer.copy_interleaved_ref(decoded);
-            let samples = buffer.samples();
-            let mut stereo = Vec::with_capacity(samples.len() / channels.max(1) * CHANNELS);
-            for frame in samples.chunks(channels.max(1)) {
-                let left = frame[0];
-                let right = *frame.get(1).unwrap_or(&left);
-                stereo.extend([left, right]);
-            }
-            return Ok(Some(stereo));
-        }
-    }
-}
-
-/// Changes the sample rate by straight-line interpolation between neighbouring
-/// frames. Plenty for previewing a track; does nothing when the rates match.
-struct Resampler {
-    in_rate: u32,
-    out_rate: u32,
-    /// Position of the next output frame, in input frames, relative to `prev`.
-    pos: f64,
-    /// The last input frame of the previous chunk.
-    prev: Option<[f32; 2]>,
-}
-
-impl Resampler {
-    fn new(in_rate: u32, out_rate: u32) -> Resampler {
-        Resampler {
-            in_rate,
-            out_rate,
-            pos: 0.0,
-            prev: None,
-        }
-    }
-
-    fn reset(&mut self) {
-        self.pos = 0.0;
-        self.prev = None;
-    }
-
-    fn process(&mut self, stereo: &[f32]) -> Vec<f32> {
-        if self.in_rate == self.out_rate || self.out_rate == 0 {
-            return stereo.to_vec();
-        }
-        // frames: the carried-over frame (if any), then this chunk
-        let mut frames: Vec<[f32; 2]> = self.prev.into_iter().collect();
-        frames.extend(stereo.as_chunks::<2>().0.iter().copied());
-        let step = self.in_rate as f64 / self.out_rate as f64;
-        let mut out = Vec::with_capacity((frames.len() as f64 / step) as usize * 2 + 2);
-        while self.pos + 1.0 < frames.len() as f64 {
-            let i = self.pos as usize;
-            let t = (self.pos - i as f64) as f32;
-            let (a, b) = (frames[i], frames[i + 1]);
-            out.extend([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
-            self.pos += step;
-        }
-        // keep the last frame; positions continue from it
-        self.pos -= (frames.len() - 1) as f64;
-        self.prev = frames.last().copied();
-        out
     }
 }
 

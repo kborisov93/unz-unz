@@ -1,5 +1,4 @@
-# Rust version of unz-unz: a core library (no UI) and the desktop app.
-# The Python version in src/unz stays the reference until this one does everything it does.
+# unz-unz: a core library (no UI), the desktop app and the command line.
 [workspace]
 members = ["crates/unz-core", "crates/unz-app", "crates/unz-cli"]
 resolver = "3"
@@ -7,6 +6,8 @@ resolver = "3"
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+# GPL because the Rekordbox USB export uses rbox, which is GPL-3.0 (see LICENSE)
+license = "GPL-3.0-or-later"
 
 # Our own code builds without optimization for fast rebuilds; dependencies (GPUI, SQLite...)
 # are optimized once, so the app stays smooth in debug builds.

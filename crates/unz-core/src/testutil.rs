@@ -147,3 +147,51 @@ pub mod rows {
         conn.last_insert_rowid()
     }
 }
+
+// ------------------------------------------------------------- test audio
+
+/// Deterministic white noise.
+pub fn noise(len: usize) -> Vec<f32> {
+    let mut x = 0x2545F4914F6CDD1Du64;
+    (0..len)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 40) as f32 / (1u64 << 24) as f32 * 2.0 - 1.0
+        })
+        .collect()
+}
+
+/// A sharp low-pass at `hz`, like an MP3 encoder's: nothing left above it.
+pub fn brickwall(input: &[f32], rate: f64, hz: f64) -> Vec<f32> {
+    fir(&fir(input, rate, hz), rate, hz)
+}
+
+/// Windowed-sinc (Blackman) low-pass, 401 taps.
+fn fir(input: &[f32], rate: f64, hz: f64) -> Vec<f32> {
+    let taps = 401;
+    let fc = hz / rate;
+    let mid = (taps / 2) as f64;
+    let kernel: Vec<f64> = (0..taps)
+        .map(|i| {
+            let x = i as f64 - mid;
+            let sinc = if x == 0.0 {
+                2.0 * fc
+            } else {
+                (2.0 * std::f64::consts::PI * fc * x).sin() / (std::f64::consts::PI * x)
+            };
+            sinc * (0.42 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / (taps - 1) as f64).cos()
+                + 0.08 * (4.0 * std::f64::consts::PI * i as f64 / (taps - 1) as f64).cos())
+        })
+        .collect();
+    (0..input.len())
+        .map(|n| {
+            kernel
+                .iter()
+                .enumerate()
+                .filter_map(|(k, w)| Some(*input.get((n + k).checked_sub(taps / 2)?)? as f64 * w))
+                .sum::<f64>() as f32
+        })
+        .collect()
+}

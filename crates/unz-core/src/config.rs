@@ -28,6 +28,10 @@ pub struct Settings {
     pub worker: WorkerSettings,
     pub library: LibrarySettings,
     pub bandcamp: BandcampSettings,
+    pub quality: QualitySettings,
+    pub analysis: AnalysisSettings,
+    pub tagging: TaggingSettings,
+    pub usb: UsbSettings,
 }
 
 impl Default for Settings {
@@ -43,6 +47,10 @@ impl Default for Settings {
             worker: WorkerSettings::default(),
             library: LibrarySettings::default(),
             bandcamp: BandcampSettings::default(),
+            quality: QualitySettings::default(),
+            analysis: AnalysisSettings::default(),
+            tagging: TaggingSettings::default(),
+            usb: UsbSettings::default(),
         }
     }
 }
@@ -246,6 +254,109 @@ pub struct BandcampSettings {
     pub user_agent: Option<String>,
 }
 
+/// The spectrum check of downloaded files (see `quality.rs`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct QualitySettings {
+    /// Check each download before it goes into the library.
+    pub check_downloads: bool,
+    /// A fake (e.g. a FLAC made from an MP3) is deleted and the next file tried;
+    /// off: it is kept and only marked.
+    pub reject_fakes: bool,
+}
+
+impl Default for QualitySettings {
+    fn default() -> Self {
+        QualitySettings {
+            check_downloads: true,
+            reject_fakes: true,
+        }
+    }
+}
+
+/// How keys are written: "8A", "Am" or "8m".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum KeyNotation {
+    #[default]
+    Camelot,
+    Musical,
+    OpenKey,
+}
+
+/// BPM, key, energy, waveforms and cue points (see `analysis/`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AnalysisSettings {
+    /// Analyze new downloads and library files in the background.
+    pub enabled: bool,
+    /// The BPM range most of your music is in: a track at 70 counts as 140.
+    pub bpm_min: f64,
+    pub bpm_max: f64,
+    pub key_notation: KeyNotation,
+}
+
+impl Default for AnalysisSettings {
+    fn default() -> Self {
+        AnalysisSettings {
+            enabled: true,
+            bpm_min: 85.0,
+            bpm_max: 175.0,
+            key_notation: KeyNotation::Camelot,
+        }
+    }
+}
+
+/// What gets written into the files' tags (see `tagging/`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TaggingSettings {
+    /// BPM, key and energy from the analysis.
+    pub write_analysis: bool,
+    /// Look tracks up on MusicBrainz (and Discogs with a token) for album, label, year, genre, cover.
+    pub online: bool,
+    /// Replace tags that already have a value; off: only fill empty ones.
+    pub overwrite: bool,
+    /// A personal Discogs token (discogs.com → Settings → Developers) for genres and styles.
+    pub discogs_token: String,
+}
+
+impl Default for TaggingSettings {
+    fn default() -> Self {
+        TaggingSettings {
+            write_analysis: true,
+            online: true,
+            overwrite: false,
+            discogs_token: String::new(),
+        }
+    }
+}
+
+/// The Rekordbox USB export.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UsbSettings {
+    /// The drive (or folder) last exported to.
+    pub target: Option<PathBuf>,
+    /// The old Device Library (export.pdb): CDJ-2000NXS2, CDJ-3000, XDJ...
+    pub device_library: bool,
+    /// The new OneLibrary (exportLibrary.db): CDJ-3000X, XDJ-AZ, OPUS-QUAD, OMNIS-DUO.
+    pub one_library: bool,
+    /// Playlists to put on the stick; empty: everything in the library.
+    pub playlists: Vec<String>,
+}
+
+impl Default for UsbSettings {
+    fn default() -> Self {
+        UsbSettings {
+            target: None,
+            device_library: true,
+            one_library: true,
+            playlists: Vec::new(),
+        }
+    }
+}
+
 /// Dotted paths the app may change; they are stored in `app_settings`.
 pub const EDITABLE: &[&str] = &[
     "library_dir",
@@ -264,6 +375,20 @@ pub const EDITABLE: &[&str] = &[
     "soulseek.password",
     "slskd.api_key",
     "slskd.web_password",
+    "quality.check_downloads",
+    "quality.reject_fakes",
+    "analysis.enabled",
+    "analysis.bpm_min",
+    "analysis.bpm_max",
+    "analysis.key_notation",
+    "tagging.write_analysis",
+    "tagging.online",
+    "tagging.overwrite",
+    "tagging.discogs_token",
+    "usb.target",
+    "usb.device_library",
+    "usb.one_library",
+    "usb.playlists",
 ];
 
 /// Variables of a Docker slskd setup that mean the same as one of our settings.
@@ -274,6 +399,11 @@ const DOCKER_NAMES: &[(&str, &str)] = &[
 ];
 
 impl Settings {
+    /// The folder with the database; caches (spectrograms...) go below it.
+    pub fn data_dir(&self) -> PathBuf {
+        self.db_path.parent().unwrap_or(Path::new(".")).to_path_buf()
+    }
+
     /// Defaults, then `config.toml`, then `.env` and the environment.
     pub fn load() -> Result<Settings> {
         let config = std::env::var_os("UNZ_CONFIG")

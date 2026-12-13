@@ -17,6 +17,7 @@ use crate::config::Settings;
 use crate::db::{Database, now};
 use crate::library_index;
 use crate::pipeline::Pipeline;
+use crate::quality;
 use crate::slskd::SlskdClient;
 use crate::slskd_manager::SlskdManager;
 use crate::sources::YtDlp;
@@ -212,6 +213,14 @@ fn run(
             }
             if pipe.playlists_dirty {
                 pipe.write_playlists()?;
+            }
+            // one library file per tick: the spectrum check (and later the analysis)
+            if settings.quality.check_downloads
+                && let Some(path) = quality::next_unchecked(pipe.conn())?
+                && let Some(report) = quality::check_and_store(pipe.conn(), &path, &settings.data_dir())?
+                && report.verdict == quality::Verdict::Fake
+            {
+                log::info!("{} looks fake: {}", path.display(), report.note);
             }
             Ok(())
         })();

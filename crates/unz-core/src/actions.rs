@@ -13,7 +13,7 @@ use crate::config::{self, Settings};
 use crate::db::{format_time, now, parse_time};
 use crate::models::{Track, TrackStatus};
 use crate::sources::detect_kind;
-use crate::store::track_from_row;
+use crate::store::{self, track_from_row};
 
 fn time(row: &Row, column: &str) -> rusqlite::Result<Option<NaiveDateTime>> {
     Ok(row.get::<_, Option<String>>(column)?.as_deref().and_then(parse_time))
@@ -137,6 +137,8 @@ pub struct TrackDetail {
     /// The tags read from our copy (imported file, or the library index for one we had).
     pub file_tags: Map<String, Value>,
     pub library_file: Option<LibraryFileRow>,
+    /// The spectrum check and analysis of our copy.
+    pub analysis: Option<store::FileAnalysis>,
 }
 
 pub fn track_detail(conn: &Connection, track_id: i64) -> Result<Option<TrackDetail>> {
@@ -249,7 +251,12 @@ pub fn track_detail(conn: &Connection, track_id: i64) -> Result<Option<TrackDeta
     {
         file_tags = lf.tags.clone();
     }
+    let analysis = match &track.local_path {
+        Some(path) => store::file_analysis(conn, path)?,
+        None => None,
+    };
     Ok(Some(TrackDetail {
+        analysis,
         track,
         good,
         failed,
@@ -445,6 +452,8 @@ pub struct SettingsForm {
     pub auto_threshold: f64,
     pub review_threshold: f64,
     pub bandcamp_browser: String,
+    pub check_downloads: bool,
+    pub reject_fakes: bool,
 }
 
 impl SettingsForm {
@@ -466,6 +475,8 @@ impl SettingsForm {
             auto_threshold: s.matching.auto_threshold,
             review_threshold: s.matching.review_threshold,
             bandcamp_browser: s.bandcamp.cookies_from_browser.clone().unwrap_or_default(),
+            check_downloads: s.quality.check_downloads,
+            reject_fakes: s.quality.reject_fakes,
         }
     }
 }
@@ -507,7 +518,7 @@ pub fn save_settings(conn: &Connection, before: &Settings, form: &SettingsForm) 
         .collect();
     std::fs::create_dir_all(&library)?;
     let browser = Some(form.bandcamp_browser.trim()).filter(|b| !b.is_empty());
-    let values: [(&str, Value); 10] = [
+    let values: [(&str, Value); 12] = [
         ("library_dir", library.display().to_string().into()),
         ("library.scan_dirs", scan_dirs.into()),
         ("library.skip_existing", form.skip_existing.into()),
@@ -518,6 +529,8 @@ pub fn save_settings(conn: &Connection, before: &Settings, form: &SettingsForm) 
         ("match.auto_threshold", form.auto_threshold.into()),
         ("match.review_threshold", form.review_threshold.into()),
         ("bandcamp.cookies_from_browser", browser.into()),
+        ("quality.check_downloads", form.check_downloads.into()),
+        ("quality.reject_fakes", form.reject_fakes.into()),
     ];
     for (key, value) in values {
         config::save(conn, key, value)?;

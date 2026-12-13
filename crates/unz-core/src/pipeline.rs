@@ -24,6 +24,7 @@ use crate::library_index::{self, LibraryMatcher, read_audio};
 use crate::matcher::{Formats, Want, build_queries, rank};
 use crate::models::{DownloadState, TrackStatus};
 use crate::playlists;
+use crate::quality;
 use crate::slskd::{SearchFile, SearchLimits, SearchResponse, SlskdClient, Transfer};
 
 /// What the pipeline needs from Soulseek. `SlskdClient` is the real one; the
@@ -713,11 +714,36 @@ impl<S: Soulseek> Pipeline<S> {
             return Ok(false);
         };
 
-        let (artist, title, mix): (String, String, Option<String>) =
-            self.conn
-                .query_row("SELECT artist, title, mix FROM tracks WHERE id = ?1", [track_id], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-                })?;
+        let (artist, title, mix, forced): (String, String, Option<String>, bool) = self.conn.query_row(
+            "SELECT artist, title, mix, coalesce(force_download, 0) FROM tracks WHERE id = ?1",
+            [track_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+
+        // is it really what it claims to be? ("Download anyway" keeps it whatever it is)
+        let checked = if self.settings.quality.check_downloads {
+            match quality::check_file(&src) {
+                Ok(checked) => Some(checked),
+                Err(e) => {
+                    log::warn!("quality check failed for {}: {e:#}", src.display());
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        if let Some((report, _)) = &checked
+            && report.verdict == quality::Verdict::Fake
+            && self.settings.quality.reject_fakes
+            && !forced
+        {
+            log::info!("rejected {}: {}", short_name(&filename), report.note);
+            if let Err(e) = std::fs::remove_file(&src) {
+                log::warn!("could not delete {}: {e}", src.display());
+            }
+            self.fail_download(download_id, &format!("fake: {}", report.note), Some(tr))?;
+            return Ok(false);
+        }
         // where it came from, oldest source first; the first source with a folder decides where it goes
         let items: Vec<(Option<String>, Option<String>)> = self
             .conn
@@ -774,6 +800,13 @@ impl<S: Soulseek> Pipeline<S> {
             )?;
         }
         library_index::add_file(&self.conn, &dest)?;
+        if let Some((report, audio)) = checked {
+            quality::store(&self.conn, &dest, &report)?;
+            let picture = quality::spectrogram_path(&self.settings.data_dir(), &dest);
+            if let Err(e) = quality::save_spectrogram(&audio, &picture) {
+                log::warn!("spectrogram of {}: {e:#}", dest.display());
+            }
+        }
         self.playlists_dirty = true;
         log::info!("imported {}", dest.file_name().unwrap_or_default().to_string_lossy());
         Ok(true)
@@ -961,6 +994,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut settings = Settings {
             library_dir: dir.path().join("library"),
+            db_path: dir.path().join("unz.db"),
             ..Default::default()
         };
         settings.slskd.downloads_dir = dir.path().join("downloads");
@@ -1153,6 +1187,43 @@ mod tests {
             .unwrap();
         assert!(next > format_time(now()));
         assert!(p.due_track_ids(None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_fake_lossless_download_is_deleted_and_the_next_file_tried() {
+        let fake = FakeSlskd::with(&[(
+            "artist song",
+            vec![
+                resp("alice", GOOD, "flac", 300, true),
+                resp("bob", SECOND, "mp3", 300, true),
+            ],
+        )]);
+        let (mut p, tid, dir) = setup(fake);
+        p.search_track(tid).unwrap();
+        p.start_downloads().unwrap();
+        // "FLAC" whose sound stops at 16 kHz: an MP3 in disguise
+        let (folder, name) = crate::library::remote_parts(GOOD);
+        let file = dir.path().join("downloads").join(folder).join(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let quiet: Vec<f32> = testutil::noise(44_100 * 3).iter().map(|x| x * 0.3).collect();
+        crate::decode::write_wav(&file, 44_100, &testutil::brickwall(&quiet, 44_100.0, 16_000.0)).unwrap();
+
+        p.client().set_state("alice", GOOD, "Completed, Succeeded", 100.0, "t1");
+        assert_eq!(p.poll_downloads().unwrap().failed, 1);
+        assert!(!file.exists(), "the fake is deleted");
+        let reason: String = p
+            .conn()
+            .query_row("SELECT fail_reason FROM candidates WHERE username = 'alice'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(reason.starts_with("fake: cut at 16"), "{reason}");
+        assert_eq!(status(&p, tid), TrackStatus::Matched);
+        p.start_downloads().unwrap();
+        assert_eq!(
+            p.client().enqueued.borrow().last().unwrap(),
+            &("bob".to_string(), SECOND.to_string())
+        );
     }
 
     #[test]

@@ -162,7 +162,11 @@ a failed download moves on to the next candidate; with none left the track backs
   - the exact mix (an edit or remix is a different track);
   - a length within 20 s of the source.
   Among the files that pass, it prefers lossless and peers with a free slot and a short queue.
-  The extension is trusted for now; a spectral check for transcodes is next (see `docs/ROADMAP.md`).
+- **Fakes**: each download's spectrum is checked before it is filed (`crates/unz-core/src/quality.rs`).
+  A FLAC made from an MP3 still has the MP3's sharp cut at 16-20 kHz; such a file is deleted and
+  the next candidate downloaded (Settings → Quality; "Download anyway" keeps it). Library files are
+  checked in the background and only marked. The track page shows the spectrogram;
+  `unz check [FILES]` checks from the command line.
 - **Metadata**: each source item keeps its position in the list and what the source says about it.
   Each imported track keeps its codec, bit depth, sample rate, size, tags and Soulseek origin.
 - **Tags**: a file's own tags are kept. unz-unz fills in missing artist/title and adds
@@ -189,3 +193,8 @@ cargo test
 Test data is invented: made-up artists and titles that mimic real upload and share naming.
 `crates/unz-core/tests/` checks the title parser and the matcher against answers recorded from
 the earlier Python version.
+
+## License
+
+GPL-3.0-or-later (see `LICENSE`). The Rekordbox export uses [rbox](https://github.com/dylanljones/rbox),
+which is GPL-3.0.

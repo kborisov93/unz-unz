@@ -419,6 +419,25 @@ pub fn status_chip(status: TrackStatus, cx: &App) -> Div {
         .child(status.label())
 }
 
+/// A small label for a fake or suspect file; nothing for a good one.
+pub fn quality_chip(quality: Option<&str>, cx: &App) -> Option<Div> {
+    let theme = cx.theme();
+    let (fg, label) = match quality? {
+        "fake" => (theme.red, "fake"),
+        "suspect" => (theme.yellow, "check"),
+        _ => return None,
+    };
+    Some(
+        div()
+            .px_1()
+            .rounded(px(4.))
+            .text_xs()
+            .bg(fg.opacity(0.16))
+            .text_color(fg)
+            .child(label),
+    )
+}
+
 /// "5s ago", "3m ago", "in 2h", "never".
 pub fn ago(at: Option<chrono::NaiveDateTime>) -> String {
     let Some(at) = at else {

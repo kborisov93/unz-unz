@@ -3,6 +3,7 @@
 //! Each command opens the same database as the app (`data/unz.db` by default), so
 //! it can run while the app is open; the app sees the changes on its next refresh.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -19,7 +20,7 @@ use unz_core::slskd::{SearchLimits, SlskdClient};
 use unz_core::slskd_manager::SlskdManager;
 use unz_core::sources::YtDlp;
 use unz_core::worker::Worker;
-use unz_core::{actions, library_index, playlists, store, sync};
+use unz_core::{actions, library_index, playlists, quality, store, sync};
 
 #[derive(Parser)]
 #[command(name = "unz", version, about = "Sync music lists and fetch the tracks from Soulseek")]
@@ -99,6 +100,17 @@ enum Command {
         track_id: i64,
         #[arg(long)]
         query: Option<String>,
+    },
+    /// Check audio files for fakes (e.g. a FLAC made from an MP3) by their spectrum.
+    Check {
+        /// Files to check; nothing given: every file in the library.
+        files: Vec<PathBuf>,
+        /// Also save a spectrogram picture of each file (data/cache/spectrograms).
+        #[arg(long)]
+        pictures: bool,
+        /// Show only suspect and fake files.
+        #[arg(long)]
+        problems: bool,
     },
 }
 
@@ -214,6 +226,11 @@ fn run(command: Command) -> Result<i32> {
             println!("Ignored {} track(s).", track_ids.len());
             Ok(0)
         }
+        Command::Check {
+            files,
+            pictures,
+            problems,
+        } => check(&db, &s, files, pictures, problems),
         Command::Retry { track_id, query } => {
             let conn = db.connect()?;
             if store::track(&conn, track_id)?.is_none() {
@@ -647,6 +664,46 @@ fn dur(seconds: Option<f64>) -> String {
 }
 
 /// Prints rows in aligned columns; very long cells are cut.
+fn check(db: &Database, s: &Settings, files: Vec<PathBuf>, pictures: bool, problems: bool) -> Result<i32> {
+    let conn = db.connect()?;
+    let from_library = files.is_empty();
+    let files = if from_library {
+        let mut stmt = conn.prepare("SELECT path FROM library_files ORDER BY path")?;
+        let paths = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        paths.into_iter().map(PathBuf::from).collect()
+    } else {
+        files
+    };
+    let data_dir = s.db_path.parent().unwrap_or(Path::new(".")).to_path_buf();
+    let mut rows = Vec::new();
+    let mut bad = 0;
+    for path in &files {
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        match quality::check_file(path) {
+            Ok((report, audio)) => {
+                if from_library {
+                    quality::store(&conn, path, &report)?;
+                }
+                if pictures {
+                    quality::save_spectrogram(&audio, &quality::spectrogram_path(&data_dir, path))?;
+                }
+                if report.verdict != quality::Verdict::Ok {
+                    bad += 1;
+                } else if problems {
+                    continue;
+                }
+                rows.push(vec![report.verdict.as_str().into(), name, report.note]);
+            }
+            Err(e) => rows.push(vec!["error".into(), name, format!("{e:#}")]),
+        }
+    }
+    table(&["verdict", "file", "note"], rows);
+    println!("{} checked, {bad} suspect or fake", files.len());
+    Ok(0)
+}
+
 fn table(headers: &[&str], rows: impl IntoIterator<Item = Vec<String>>) {
     const MAX: usize = 60;
     let cut = |s: &str| -> String {

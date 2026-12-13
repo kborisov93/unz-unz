@@ -241,7 +241,7 @@ pub fn key_for(path: &Path, info: Option<&AudioInfo>) -> (String, String, Option
 
 /// Seconds since 1970, computed exactly like Python's `os.stat().st_mtime`, so
 /// files indexed by either version aren't re-read by the other.
-fn mtime(meta: &fs::Metadata) -> f64 {
+pub fn mtime(meta: &fs::Metadata) -> f64 {
     let since = meta
         .modified()
         .ok()

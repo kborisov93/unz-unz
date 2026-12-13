@@ -15,7 +15,7 @@ use unz_core::models::TrackStatus;
 use unz_core::normalize::fold;
 use unz_core::store::TrackRow;
 
-use crate::data::{AppData, ago, status_chip};
+use crate::data::{AppData, ago, quality_chip, status_chip};
 use crate::player::{OpenTrack, PlayerBar};
 
 /// The filter buttons above the table, in this order.
@@ -179,7 +179,7 @@ impl TracksTable {
                 Column::new("artist", "Artist").width(180.).sortable(),
                 Column::new("title", "Title").width(260.).sortable(),
                 Column::new("status", "Status").width(110.).sortable(),
-                Column::new("quality", "File").width(100.).sortable(),
+                Column::new("quality", "File").width(140.).sortable(),
                 Column::new("sources", "From").width(130.),
                 Column::new("added", "Added").width(96.).sortable().descending(),
                 Column::new("note", "Note").width(200.),
@@ -305,6 +305,11 @@ impl TableDelegate for TracksTable {
             },
             "note" => {
                 let mut note = t.error.clone().unwrap_or_default();
+                if matches!(row.file.quality.as_deref(), Some("fake" | "suspect"))
+                    && let Some(q) = &row.file.quality_note
+                {
+                    note = q.clone();
+                }
                 if matches!(t.status, TrackStatus::NotFound | TrackStatus::Failed) && t.next_attempt_at.is_some() {
                     if !note.is_empty() {
                         note += " · ";
@@ -321,7 +326,12 @@ impl TableDelegate for TracksTable {
             "artist" => div().child(t.artist.clone()).into_any_element(),
             "title" => div().child(t.full_title()).into_any_element(),
             "status" => status_chip(t.status, cx).into_any_element(),
-            "quality" => div().text_color(muted).child(t.quality()).into_any_element(),
+            "quality" => h_flex()
+                .gap_1()
+                .text_color(muted)
+                .child(t.quality())
+                .children(quality_chip(row.file.quality.as_deref(), cx))
+                .into_any_element(),
             "sources" => div()
                 .text_color(muted)
                 .truncate()

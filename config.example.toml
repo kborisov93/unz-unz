@@ -61,3 +61,9 @@ sync_interval_min = 360 # re-read sources every 6 hours
 # cookies_file = "data/bandcamp-cookies.txt"
 # Sent as is; a browser's User-Agent without its cookies tends to trigger the check, so leave it out:
 # user_agent = ""
+
+[quality]
+# check each download's spectrum for fakes (a FLAC or 320 kbps MP3 made from a worse MP3)
+# check_downloads = true
+# delete a fake and download the next file; false: keep it, marked "fake"
+# reject_fakes = true

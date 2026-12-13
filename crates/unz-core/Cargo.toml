@@ -2,6 +2,7 @@
 name = "unz-core"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 anyhow = "1.0.105"
@@ -10,7 +11,15 @@ dotenvy = "0.15.7"
 lofty = "0.26.0"
 log = "0.4.35"
 regex = "1.13.2"
-rusqlite = { version = "0.44.0", features = ["bundled"] }
+quick-xml = "0.39"
+# 0.40 because rbox's OneLibrary needs the same SQLite build (SQLCipher, which can open
+# encrypted databases; normal ones open as before). Only one SQLite can be linked.
+rusqlite = { version = "0.40", features = ["bundled-sqlcipher-vendored-openssl"] }
+# reads and writes Rekordbox USB exports (export.pdb, exportLibrary.db, ANLZ files)
+rbox = { version = "0.3.2", default-features = false, features = ["anlz", "bundled-vendored-openssl", "device-library", "one-library"] }
+realfft = "3"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+symphonia = { version = "0.5", features = ["mp3", "aac", "alac", "aiff", "isomp4"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 toml = "1.2.3"

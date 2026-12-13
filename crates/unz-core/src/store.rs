@@ -11,6 +11,83 @@ use crate::models::{Source, SourceKind, Track, TrackStatus};
 pub struct TrackRow {
     pub track: Track,
     pub sources: Vec<String>,
+    /// What the checks and the analysis found in the imported file.
+    pub file: FileFacts,
+}
+
+/// From `file_analysis`, for the file at the track's `local_path`.
+#[derive(Debug, Clone, Default)]
+pub struct FileFacts {
+    /// "ok", "suspect", "fake" or "error"; `None` until checked.
+    pub quality: Option<String>,
+    pub quality_note: Option<String>,
+    pub bpm: Option<f64>,
+    /// Camelot ("8A"); shown in the chosen notation.
+    pub key: Option<String>,
+    /// 1 to 10.
+    pub energy: Option<i64>,
+}
+
+/// Everything stored about one file in `file_analysis`.
+#[derive(Debug, Clone, Default)]
+pub struct FileAnalysis {
+    pub path: String,
+    /// The analysis version that filled bpm/key/... (0: only the spectrum check so far).
+    pub version: i64,
+    pub error: Option<String>,
+    pub duration_s: Option<f64>,
+    pub cutoff_hz: Option<f64>,
+    pub quality: Option<String>,
+    pub quality_note: Option<String>,
+    pub bpm: Option<f64>,
+    /// Seconds from the start of the file to the first downbeat.
+    pub grid_offset_s: Option<f64>,
+    pub key: Option<String>,
+    pub energy: Option<i64>,
+    pub loudness: Option<f64>,
+    pub waveform: Option<Vec<u8>>,
+    /// JSON list of cue points and loops.
+    pub cues: Option<String>,
+}
+
+/// What `file_analysis` has for `path`.
+pub fn file_analysis(conn: &Connection, path: &str) -> Result<Option<FileAnalysis>> {
+    use rusqlite::OptionalExtension as _;
+    // stored under the canonical path, like the library index
+    let canonical = std::fs::canonicalize(path).map(|p| p.to_string_lossy().into_owned());
+    let path = canonical.as_deref().unwrap_or(path);
+    Ok(conn
+        .query_row("SELECT * FROM file_analysis WHERE path = ?1", [path], |r| {
+            Ok(FileAnalysis {
+                path: r.get("path")?,
+                version: r.get("version")?,
+                error: r.get("error")?,
+                duration_s: r.get("duration_s")?,
+                cutoff_hz: r.get("cutoff_hz")?,
+                quality: r.get("quality")?,
+                quality_note: r.get("quality_note")?,
+                bpm: r.get("bpm")?,
+                grid_offset_s: r.get("grid_offset_s")?,
+                key: r.get("key")?,
+                energy: r.get("energy")?,
+                loudness: r.get("loudness")?,
+                waveform: r.get("waveform")?,
+                cues: r.get("cues")?,
+            })
+        })
+        .optional()?)
+}
+
+impl FileFacts {
+    fn from_row(row: &Row) -> rusqlite::Result<FileFacts> {
+        Ok(FileFacts {
+            quality: row.get("fa_quality")?,
+            quality_note: row.get("fa_quality_note")?,
+            bpm: row.get("fa_bpm")?,
+            key: row.get("fa_key")?,
+            energy: row.get("fa_energy")?,
+        })
+    }
 }
 
 /// A source with how many of its tracks are wanted and how many we have.
@@ -86,10 +163,18 @@ pub fn tracks(conn: &Connection) -> Result<Vec<TrackRow>> {
              SELECT group_concat(coalesce(s.name, s.url), char(31))
              FROM source_items i JOIN sources s ON s.id = i.source_id
              WHERE i.track_id = t.id AND i.removed_at IS NULL
-         ) AS source_names
-         FROM tracks t ORDER BY t.created_at DESC, t.id DESC",
+         ) AS source_names,
+         a.quality AS fa_quality, a.quality_note AS fa_quality_note, a.bpm AS fa_bpm, a.key AS fa_key,
+         a.energy AS fa_energy
+         FROM tracks t LEFT JOIN file_analysis a ON a.path IN (t.local_path, ?1 || t.local_path)
+         ORDER BY t.created_at DESC, t.id DESC",
     )?;
-    let rows = stmt.query_map([], |row| {
+    // local_path may be relative to the working folder; file_analysis has absolute paths
+    let cwd = std::env::current_dir()
+        .and_then(std::fs::canonicalize)
+        .map(|d| format!("{}{}", d.display(), std::path::MAIN_SEPARATOR))
+        .unwrap_or_default();
+    let rows = stmt.query_map([cwd], |row| {
         let names: Option<String> = row.get("source_names")?;
         Ok(TrackRow {
             track: track_from_row(row)?,
@@ -97,6 +182,7 @@ pub fn tracks(conn: &Connection) -> Result<Vec<TrackRow>> {
             sources: names
                 .map(|n| n.split('\u{1f}').map(String::from).collect())
                 .unwrap_or_default(),
+            file: FileFacts::from_row(row)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)

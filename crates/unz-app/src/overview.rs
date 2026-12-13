@@ -316,6 +316,36 @@ impl Render for OverviewPage {
                 .child(div().text_sm().child(status.label()))
                 .child(div().text_xs().text_color(theme.muted_foreground).child(hint))
         });
+        // files whose spectrum gave them away (kept because "Delete fakes" is off, or found in the library)
+        let fakes = snapshot
+            .tracks
+            .iter()
+            .filter(|r| r.file.quality.as_deref() == Some("fake"))
+            .count();
+        let fake_card = (fakes > 0).then(|| {
+            v_flex()
+                .w(px(160.))
+                .p_3()
+                .gap_1()
+                .rounded(theme.radius)
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.secondary)
+                .child(
+                    div()
+                        .text_2xl()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.red)
+                        .child(fakes.to_string()),
+                )
+                .child(div().text_sm().child("Fake files"))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("worse than they claim; see Tracks"),
+                )
+        });
 
         let sources = snapshot.sources.iter().map(|s| {
             let share = if s.tracks > 0 {
@@ -370,7 +400,7 @@ impl Render for OverviewPage {
                     .child(imported_panel),
             )
             .child(activity)
-            .child(h_flex().gap_3().flex_wrap().children(cards))
+            .child(h_flex().gap_3().flex_wrap().children(cards).children(fake_card))
             .child(
                 v_flex()
                     .gap_1()

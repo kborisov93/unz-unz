@@ -309,6 +309,25 @@ impl Render for SettingsPage {
                     )),
             )
             .child(hint(
+                "Fakes: a FLAC made from an MP3 looks like a FLAC but sounds like the MP3. Each download's \
+                 spectrum shows it (the sound stops at 16-20 kHz, like an MP3 encoder cuts it).",
+                cx,
+            ))
+            .child(check(
+                "check-downloads",
+                "Check every download and library file for fakes",
+                form.check_downloads,
+                |f, v| f.check_downloads = v,
+                cx,
+            ))
+            .child(check(
+                "reject-fakes",
+                "Delete fakes and download the next file instead (off: keep them, marked \"fake\")",
+                form.reject_fakes,
+                |f, v| f.reject_fakes = v,
+                cx,
+            ))
+            .child(hint(
                 "Match scores: download automatically from, and ask for review from:",
                 cx,
             ))
