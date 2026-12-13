@@ -1,6 +1,10 @@
 //! The track list: a search box, status filters and a virtualized table.
+//!
+//! Two views: **List**, one line per track, and **Waveforms**, taller rows
+//! with the picture and a small waveform (with the beat grid and cues).
 
 use std::cmp::Ordering;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
@@ -8,16 +12,45 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::table::{Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableState};
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use unz_core::analysis::key::Key;
 use unz_core::models::TrackStatus;
 use unz_core::normalize::fold;
-use unz_core::store::TrackRow;
+use unz_core::store::{self, TrackRow};
 
 use crate::data::{AppData, ago, quality_chip, status_chip};
 use crate::player::{OpenTrack, PlayerBar};
+use crate::waveform_view::{WaveData, WaveView};
+
+/// How the list looks.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ListView {
+    /// One line per track.
+    List,
+    /// Taller rows with the picture and the waveform.
+    Waveforms,
+}
+
+impl ListView {
+    fn name(self) -> &'static str {
+        match self {
+            ListView::List => "list",
+            ListView::Waveforms => "waveforms",
+        }
+    }
+
+    fn parse(name: &str) -> ListView {
+        match name {
+            "waveforms" => ListView::Waveforms,
+            _ => ListView::List,
+        }
+    }
+}
+
+/// Slices in a list waveform: enough for a column a few hundred pixels wide.
+const THUMB_COLUMNS: usize = 360;
 
 /// Which tracks the table shows.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -55,6 +88,11 @@ pub struct TracksView {
     search: Entity<InputState>,
     table: Entity<TableState<TracksTable>>,
     filter: Filter,
+    view: ListView,
+    /// Small waveforms, by track, with the file they were read from (`None`:
+    /// not analyzed). Read in the background once the Waveforms view is on.
+    thumbs: HashMap<i64, (String, Option<WaveData>)>,
+    reading_thumbs: bool,
     // Subscriptions end when dropped, so the view keeps them for its lifetime.
     _subscriptions: Vec<Subscription>,
 }
@@ -64,8 +102,11 @@ impl EventEmitter<OpenTrack> for TracksView {}
 impl TracksView {
     pub fn new(data: Entity<AppData>, player: Entity<PlayerBar>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search artist, title, mix or source"));
+        let ui = &data.read(cx).settings().ui;
+        let view = ListView::parse(&ui.track_view);
         let mut delegate = TracksTable::new(data.clone(), player, cx.weak_entity());
-        delegate.load_widths(&data.read(cx).settings().ui.track_columns);
+        delegate.saved_widths = ui.track_columns.clone();
+        delegate.set_view(view);
         let table = cx.new(|cx| TableState::new(delegate, window, cx).col_movable(false));
         let subscriptions = vec![
             cx.subscribe_in(&search, window, |this, _, event, _, cx| {
@@ -101,6 +142,9 @@ impl TracksView {
             search,
             table,
             filter: Filter::All,
+            view,
+            thumbs: HashMap::new(),
+            reading_thumbs: false,
             _subscriptions: subscriptions,
         };
         view.apply(cx);
@@ -113,7 +157,82 @@ impl TracksView {
         self.apply(cx);
     }
 
+    fn set_view(&mut self, view: ListView, cx: &mut Context<Self>) {
+        self.view = view;
+        self.table.update(cx, |table, cx| {
+            table.delegate_mut().set_view(view);
+            table.refresh(cx);
+        });
+        let name = view.name();
+        self.data.update(cx, |d, cx| {
+            d.change(cx, move |c| unz_core::config::save(c, "ui.track_view", name.into()))
+        });
+        self.apply(cx);
+    }
+
+    /// Reads the waveforms of tracks that have none yet (or a new file), off
+    /// the UI thread, then hands them to the table.
+    fn read_thumbs(&mut self, cx: &mut Context<Self>) {
+        if self.view != ListView::Waveforms || self.reading_thumbs {
+            return;
+        }
+        let wanted: Vec<(i64, String)> = self
+            .data
+            .read(cx)
+            .snapshot()
+            .tracks
+            .iter()
+            .filter_map(|r| Some((r.track.id, r.track.local_path.clone()?)))
+            .filter(|(id, path)| self.thumbs.get(id).is_none_or(|(read, _)| read != path))
+            .collect();
+        if wanted.is_empty() {
+            return;
+        }
+        self.reading_thumbs = true;
+        let db = self.data.read(cx).db().clone();
+        cx.spawn(async move |this, cx| {
+            let read = cx
+                .background_spawn(async move {
+                    let conn = db.connect()?;
+                    let mut out = Vec::with_capacity(wanted.len());
+                    for (id, path) in wanted {
+                        let wave = store::file_analysis(&conn, &path)?
+                            .map(|a| WaveData::from_analysis(&a))
+                            .filter(|w| !w.is_empty())
+                            .map(|w| w.thumbnail(THUMB_COLUMNS));
+                        out.push((id, path, wave));
+                    }
+                    anyhow::Ok(out)
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                view.reading_thumbs = false;
+                match read {
+                    Ok(read) => {
+                        for (id, path, wave) in read {
+                            view.thumbs.insert(id, (path, wave));
+                        }
+                    }
+                    Err(e) => log::warn!("reading waveforms for the list: {e:#}"),
+                }
+                let thumbs: HashMap<i64, WaveData> = view
+                    .thumbs
+                    .iter()
+                    .filter_map(|(id, (_, w))| Some((*id, w.clone()?)))
+                    .collect();
+                view.table.update(cx, |table, cx| {
+                    table.delegate_mut().thumbs = Arc::new(thumbs);
+                    cx.notify();
+                });
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn apply(&mut self, cx: &mut Context<Self>) {
+        self.read_thumbs(cx);
         let rows = self.data.read(cx).snapshot().tracks.clone(); // clones the Arc, not the list
         let query = fold(&self.search.read(cx).value());
         let filter = self.filter;
@@ -174,6 +293,19 @@ impl Render for TracksView {
                     });
                 }))
         });
+        let current = self.view;
+        let view_button = |view: ListView, icon: IconName, tip: &'static str| {
+            let button = Button::new(SharedString::from(format!("view-{}", view.name())))
+                .icon(icon)
+                .small()
+                .tooltip(tip)
+                .on_click(cx.listener(move |this, _, _, cx| this.set_view(view, cx)));
+            if view == current {
+                button.primary()
+            } else {
+                button.ghost()
+            }
+        };
         v_flex()
             .size_full()
             .gap_3()
@@ -190,6 +322,17 @@ impl Render for TracksView {
                     )
                     .children(filters)
                     .children(look_again)
+                    .child(div().flex_1())
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .child(view_button(ListView::List, IconName::List, "List: one line per track"))
+                            .child(view_button(
+                                ListView::Waveforms,
+                                IconName::AudioWaveform,
+                                "Waveforms: bigger rows with the picture and the waveform",
+                            )),
+                    )
                     // only worth saying while searching; the filter buttons already show their counts
                     .when(searching, |row| {
                         row.child(
@@ -201,7 +344,13 @@ impl Render for TracksView {
                         )
                     }),
             )
-            .child(DataTable::new(&self.table).stripe(true))
+            .child(
+                DataTable::new(&self.table)
+                    .stripe(true)
+                    .when(self.view == ListView::Waveforms, |t| {
+                        t.with_size(Size::Size(px(56.))).header_row_height(px(32.))
+                    }),
+            )
     }
 }
 
@@ -219,6 +368,10 @@ pub struct TracksTable {
     player: Entity<PlayerBar>,
     /// The view, to open a track from the menu.
     table: WeakEntity<TracksView>,
+    /// Widths the user gave columns, also those of the other view.
+    saved_widths: BTreeMap<String, f32>,
+    /// Small waveforms for the Waveforms view, by track.
+    thumbs: Arc<HashMap<i64, WaveData>>,
 }
 
 impl TracksTable {
@@ -234,31 +387,23 @@ impl TracksTable {
         TracksTable {
             rows: Arc::default(),
             visible: Vec::new(),
-            columns: vec![
-                Column::new("play", "").width(40.),
-                Column::new("artist", "Artist").width(180.).sortable(),
-                Column::new("title", "Title").width(260.).sortable(),
-                Column::new("bpm", "BPM").width(64.).sortable(),
-                Column::new("key", "Key").width(54.).sortable(),
-                Column::new("status", "Status").width(110.).sortable(),
-                Column::new("quality", "File").width(200.).sortable(),
-                Column::new("sources", "From").width(130.),
-                Column::new("added", "Added").width(96.).sortable().descending(),
-                Column::new("note", "Note").width(200.),
-            ],
+            columns: columns(ListView::List),
             query: String::new(),
             filter: Filter::All,
             sort: None,
             data,
             player,
             table,
+            saved_widths: BTreeMap::new(),
+            thumbs: Arc::default(),
         }
     }
 
-    /// Widths saved from an earlier session.
-    fn load_widths(&mut self, saved: &std::collections::BTreeMap<String, f32>) {
+    /// The columns of a view, at the widths the user gave them.
+    fn set_view(&mut self, view: ListView) {
+        self.columns = columns(view);
         for column in &mut self.columns {
-            if let Some(&w) = saved.get(column.key.as_ref()) {
+            if let Some(&w) = self.saved_widths.get(column.key.as_ref()) {
                 column.width = px(w.clamp(30.0, 1200.0));
             }
         }
@@ -269,11 +414,12 @@ impl TracksTable {
     fn set_widths(&mut self, widths: &[Pixels]) -> serde_json::Value {
         for (column, w) in self.columns.iter_mut().zip(widths) {
             column.width = *w;
+            self.saved_widths.insert(column.key.to_string(), f32::from(*w).round());
         }
         let map: serde_json::Map<String, serde_json::Value> = self
-            .columns
+            .saved_widths
             .iter()
-            .map(|c| (c.key.to_string(), f32::from(c.width).round().into()))
+            .map(|(k, w)| (k.clone(), (*w).into()))
             .collect();
         map.into()
     }
@@ -321,6 +467,32 @@ impl TracksTable {
     fn row(&self, row_ix: usize) -> &TrackRow {
         &self.rows[self.visible[row_ix]]
     }
+}
+
+/// The table's columns in a view, at their first widths.
+fn columns(view: ListView) -> Vec<Column> {
+    let waveforms = view == ListView::Waveforms;
+    let mut columns = vec![Column::new("play", "").width(40.)];
+    if waveforms {
+        columns.push(Column::new("art", "").width(56.));
+    }
+    columns.extend([
+        Column::new("artist", "Artist").width(180.).sortable(),
+        Column::new("title", "Title").width(260.).sortable(),
+    ]);
+    if waveforms {
+        columns.push(Column::new("wave", "Waveform").width(320.));
+    }
+    columns.extend([
+        Column::new("bpm", "BPM").width(64.).sortable(),
+        Column::new("key", "Key").width(54.).sortable(),
+        Column::new("status", "Status").width(110.).sortable(),
+        Column::new("quality", "File").width(200.).sortable(),
+        Column::new("sources", "From").width(130.),
+        Column::new("added", "Added").width(96.).sortable().descending(),
+        Column::new("note", "Note").width(200.),
+    ]);
+    columns
 }
 
 /// Orders two tracks by one column. Case-insensitive for text.
@@ -381,7 +553,22 @@ impl TableDelegate for TracksTable {
         let t = &row.track;
         let id = t.id;
         let muted = cx.theme().muted_foreground;
-        match self.columns[col_ix].key.as_ref() {
+        let cell = match self.columns[col_ix].key.as_ref() {
+            "art" => match self.data.read(cx).snapshot().picture(t) {
+                Some(picture) => img(picture).size(px(44.)).rounded(px(3.)).into_any_element(),
+                None => div()
+                    .size(px(44.))
+                    .rounded(px(3.))
+                    .bg(cx.theme().muted)
+                    .into_any_element(),
+            },
+            "wave" => match self.thumbs.get(&id) {
+                Some(wave) => div()
+                    .w_full()
+                    .child(WaveView::whole(SharedString::from(format!("thumb-{id}")), wave, 40.0).render(cx))
+                    .into_any_element(),
+                None => div().into_any_element(),
+            },
             "play" => match t.local_path.clone() {
                 Some(path) => {
                     let player = self.player.clone();
@@ -458,7 +645,9 @@ impl TableDelegate for TracksTable {
                 .child(t.created_at.format("%Y-%m-%d").to_string())
                 .into_any_element(),
             _ => div().into_any_element(),
-        }
+        };
+        // the taller rows of the Waveforms view: text in the middle, by the picture
+        h_flex().size_full().min_w_0().child(cell)
     }
 
     /// Right-click on a row: what the track page offers, without opening it.

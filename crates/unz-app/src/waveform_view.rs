@@ -25,6 +25,8 @@ pub struct WaveData {
     pub bpm: Option<f64>,
     /// Where the first downbeat is: the grid's start.
     pub grid_offset_s: Option<f64>,
+    /// Slices in a second of music (fewer in a thumbnail).
+    pub per_second: f64,
 }
 
 impl WaveData {
@@ -43,6 +45,25 @@ impl WaveData {
             duration_s,
             bpm: a.bpm.filter(|b| *b > 0.0),
             grid_offset_s: a.grid_offset_s,
+            per_second: SLICES_PER_SECOND,
+        }
+    }
+
+    /// The same, with only `columns` slices: small enough to keep one for
+    /// every track in the list.
+    pub fn thumbnail(&self, columns: usize) -> WaveData {
+        let wave = Waveform {
+            slices: self.wave.overview(columns),
+        };
+        let per_second = if self.duration_s > 0.0 {
+            wave.slices.len() as f64 / self.duration_s
+        } else {
+            1.0
+        };
+        WaveData {
+            wave: Arc::new(wave),
+            per_second,
+            ..self.clone()
         }
     }
 
@@ -141,7 +162,7 @@ impl WaveView {
                 for c in 0..columns {
                     let a = from + span * c as f64 / columns as f64;
                     let b = from + span * (c + 1) as f64 / columns as f64;
-                    let s = slice_between(&data.wave, a, b);
+                    let s = slice_between(&data.wave, data.per_second, a, b);
                     let x = bounds.origin.x + px(c as f32 * w);
                     // widest first, so the narrower bands draw on top
                     for (value, color) in [s.low, s.mid, s.high].into_iter().zip(colors) {
@@ -260,10 +281,10 @@ impl WaveView {
 }
 
 /// The loudest of the slices between two times (seconds); empty outside the track.
-fn slice_between(wave: &Waveform, from_s: f64, to_s: f64) -> Slice {
+fn slice_between(wave: &Waveform, per_second: f64, from_s: f64, to_s: f64) -> Slice {
     let n = wave.slices.len() as i64;
-    let a = (from_s * SLICES_PER_SECOND).floor() as i64;
-    let b = ((to_s * SLICES_PER_SECOND).floor() as i64).max(a + 1);
+    let a = (from_s * per_second).floor() as i64;
+    let b = ((to_s * per_second).floor() as i64).max(a + 1);
     let (a, b) = (a.clamp(0, n), b.clamp(0, n));
     wave.slices[a as usize..b as usize]
         .iter()
