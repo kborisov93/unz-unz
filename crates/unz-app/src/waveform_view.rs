@@ -159,11 +159,15 @@ impl WaveView {
                     hsla(0.08, 0.9, 0.55, 0.85),
                     hsla(0.0, 0.0, 0.95, 0.85),
                 ];
-                for c in 0..columns {
-                    let a = from + span * c as f64 / columns as f64;
-                    let b = from + span * (c + 1) as f64 / columns as f64;
-                    let s = slice_between(&data.wave, data.per_second, a, b);
-                    let x = bounds.origin.x + px(c as f32 * w);
+                // Each bar covers a fixed stretch of the track (bar k: k·step to
+                // (k+1)·step seconds), not a stretch of the view: when the view
+                // scrolls, the bars slide along instead of changing shape.
+                let step = span / columns as f64;
+                let first = (from / step).floor() as i64;
+                for k in first..=first + columns as i64 {
+                    let a = k as f64 * step;
+                    let s = slice_between(&data.wave, data.per_second, a, a + step);
+                    let x = x_of(a);
                     // widest first, so the narrower bands draw on top
                     for (value, color) in [s.low, s.mid, s.high].into_iter().zip(colors) {
                         let half = value as f32 / 255.0 * centre;

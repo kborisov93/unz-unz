@@ -281,7 +281,13 @@ impl Render for Workspace {
         } else {
             match self.page {
                 Page::Overview => self.overview.clone().into_any_element(),
-                Page::Tracks | Page::Review => self.tracks.clone().into_any_element(),
+                // drawn again only when the list itself changes, not on every
+                // frame of the player's waveform
+                Page::Tracks | Page::Review => self
+                    .tracks
+                    .clone()
+                    .cached(StyleRefinement::default().size_full())
+                    .into_any_element(),
                 Page::Sources => self.sources.clone().into_any_element(),
                 Page::Usb => self.usb.clone().into_any_element(),
                 Page::Settings => self.settings.clone().into_any_element(),

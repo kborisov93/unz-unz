@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -58,6 +58,8 @@ pub struct PlayerBar {
     view: View,
     /// What the analysis found in the file playing (empty until read).
     wave: WaveData,
+    /// The position shown, as a clock: where it was and when. See `position`.
+    clock: Option<(f64, Instant)>,
     _tick: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -90,6 +92,7 @@ impl PlayerBar {
             error: None,
             view,
             wave: WaveData::default(),
+            clock: None,
             _tick: None,
             _subscriptions: vec![subscription],
         }
@@ -170,6 +173,29 @@ impl PlayerBar {
     /// The track playing now, if any.
     pub fn playing(&self) -> Option<i64> {
         self.player.loaded().map(|l| l.track_id)
+    }
+
+    /// Where the music is, for drawing. The player only learns it when the
+    /// sound server takes the next chunk of audio (every 50-150 ms), so its
+    /// answer moves in steps; a scrolling waveform would stutter. So the shown
+    /// position runs on its own clock, nudged a little towards the player's
+    /// answer each frame, and set to it outright after a seek or a pause.
+    fn position(&mut self) -> f64 {
+        let reported = self.player.position();
+        if self.player.paused() {
+            self.clock = None;
+            return reported;
+        }
+        let now = Instant::now();
+        let (at, since) = match self.clock {
+            Some((at, since)) => (at, since),
+            None => (reported, now),
+        };
+        let shown = at + now.duration_since(since).as_secs_f64();
+        let off = reported - shown;
+        let shown = if off.abs() > 0.5 { reported } else { shown + off * 0.1 };
+        self.clock = Some((shown, now));
+        shown
     }
 
     fn length(&self) -> Option<f64> {
@@ -288,7 +314,7 @@ impl PlayerBar {
                     .w(px(44.))
                     .text_sm()
                     .text_color(muted)
-                    .child(clock(self.player.position())),
+                    .child(clock(self.position())),
             )
             .when_some(length, |row, length| {
                 row.child(div().flex_1().child(Slider::new(&self.seek)))
@@ -316,7 +342,7 @@ impl PlayerBar {
         let snapshot = self.data.read(cx).snapshot();
         let picture = row.as_ref().and_then(|r| snapshot.picture(&r.track));
         let notation = snapshot.settings.analysis.key_notation;
-        let at = self.player.position();
+        let at = self.position();
         let length = self.length();
 
         // title, artist and the facts a DJ looks at
