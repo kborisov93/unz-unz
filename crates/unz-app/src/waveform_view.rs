@@ -1,91 +1,276 @@
 //! Draws a track's waveform like a CDJ's 3-band view: bass in blue, mids in
-//! orange, highs in white, mirrored around the middle line. Cue points sit on
-//! top as thin lines with their letter.
+//! orange, highs in white, mirrored around the middle line. On top: the beat
+//! grid (bars brighter), cue points with their letter, and where the music is.
+//!
+//! The same drawing serves the whole track (the overview) and a few bars
+//! around the playhead (the zoomed view in the player's deck).
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use unz_core::analysis::cues::Cue;
-use unz_core::analysis::waveform::{Slice, Waveform};
+use unz_core::analysis::waveform::{SLICES_PER_SECOND, Slice, Waveform};
+use unz_core::store::FileAnalysis;
 
-/// `width_columns` bars across; `duration_s` places the cues.
-pub fn waveform(wave: &Waveform, cues: &[Cue], duration_s: f64, height: f32, cx: &App) -> Div {
-    let columns: Vec<Slice> = wave.overview(600);
-    let theme = cx.theme();
-    let low = hsla(0.58, 0.85, 0.55, 1.0);
-    let mid = hsla(0.08, 0.9, 0.55, 1.0);
-    let high = hsla(0.0, 0.0, 0.95, 1.0);
-    let line = theme.border;
-    let picture = canvas(
-        move |_, _, _| (),
-        move |bounds, _, window, _| {
-            let n = columns.len().max(1) as f32;
-            let w = f32::from(bounds.size.width) / n;
-            let h = f32::from(bounds.size.height);
-            let centre = h / 2.0;
-            window.paint_quad(fill(
-                Bounds::new(
-                    point(bounds.origin.x, bounds.origin.y + px(centre)),
-                    size(bounds.size.width, px(1.0)),
-                ),
-                line,
-            ));
-            for (i, s) in columns.iter().enumerate() {
-                let x = bounds.origin.x + px(i as f32 * w);
-                // widest first, so the narrower bands draw on top
-                for (value, color) in [(s.low, low), (s.mid, mid), (s.high, high)] {
-                    let half = value as f32 / 255.0 * centre;
-                    if half < 0.5 {
-                        continue;
+/// Everything a waveform shows about one file, shared (cheap to clone each frame).
+#[derive(Clone, Default)]
+pub struct WaveData {
+    pub wave: Arc<Waveform>,
+    pub cues: Arc<Vec<Cue>>,
+    pub duration_s: f64,
+    pub bpm: Option<f64>,
+    /// Where the first downbeat is: the grid's start.
+    pub grid_offset_s: Option<f64>,
+}
+
+impl WaveData {
+    pub fn from_analysis(a: &FileAnalysis) -> WaveData {
+        let wave = a.waveform.as_deref().and_then(Waveform::from_bytes).unwrap_or_default();
+        let cues: Vec<Cue> = a
+            .cues
+            .as_deref()
+            .and_then(|c| serde_json::from_str(c).ok())
+            .unwrap_or_default();
+        // the waveform's own length when the file doesn't say
+        let duration_s = a.duration_s.unwrap_or(wave.slices.len() as f64 / SLICES_PER_SECOND);
+        WaveData {
+            wave: Arc::new(wave),
+            cues: Arc::new(cues),
+            duration_s,
+            bpm: a.bpm.filter(|b| *b > 0.0),
+            grid_offset_s: a.grid_offset_s,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.wave.slices.is_empty()
+    }
+}
+
+/// A click on the waveform: go to this second.
+pub type Seek = Rc<dyn Fn(f64, &mut Window, &mut App)>;
+
+/// The part of the track shown and what to draw on it.
+pub struct WaveView {
+    data: WaveData,
+    /// Seconds, start and end; may reach past the track's ends (drawn empty).
+    from_s: f64,
+    to_s: f64,
+    playhead_s: Option<f64>,
+    height: f32,
+    seek: Option<Seek>,
+    id: SharedString,
+}
+
+impl WaveView {
+    /// The whole track.
+    pub fn whole(id: impl Into<SharedString>, data: &WaveData, height: f32) -> WaveView {
+        WaveView {
+            data: data.clone(),
+            from_s: 0.0,
+            to_s: data.duration_s.max(0.001),
+            playhead_s: None,
+            height,
+            seek: None,
+            id: id.into(),
+        }
+    }
+
+    /// `seconds` either side of the playhead, which stays in the middle.
+    pub fn around(id: impl Into<SharedString>, data: &WaveData, at_s: f64, seconds: f64, height: f32) -> WaveView {
+        WaveView {
+            data: data.clone(),
+            from_s: at_s - seconds,
+            to_s: at_s + seconds,
+            playhead_s: Some(at_s),
+            height,
+            seek: None,
+            id: id.into(),
+        }
+    }
+
+    pub fn playhead(mut self, at_s: Option<f64>) -> Self {
+        self.playhead_s = at_s;
+        self
+    }
+
+    pub fn on_seek(mut self, seek: Seek) -> Self {
+        self.seek = Some(seek);
+        self
+    }
+
+    pub fn render(self, cx: &App) -> Stateful<Div> {
+        let theme = cx.theme();
+        let (from, to) = (self.from_s, self.to_s);
+        let span = (to - from).max(0.001);
+        let data = self.data.clone();
+        let line = theme.border;
+        let playhead_color = hsla(0.0, 0.0, 1.0, 0.95);
+        // where the canvas was drawn, for turning a click into a time
+        let drawn: Rc<Cell<Bounds<Pixels>>> = Rc::new(Cell::new(Bounds::default()));
+        let drawn_paint = drawn.clone();
+        let playhead = self.playhead_s;
+
+        let picture = canvas(
+            move |bounds, _, _| drawn_paint.set(bounds),
+            move |bounds, _, window, _| {
+                let width = f32::from(bounds.size.width);
+                let h = f32::from(bounds.size.height);
+                let centre = h / 2.0;
+                let x_of = |t: f64| bounds.origin.x + px(((t - from) / span) as f32 * width);
+                window.paint_quad(fill(
+                    Bounds::new(
+                        point(bounds.origin.x, bounds.origin.y + px(centre)),
+                        size(bounds.size.width, px(1.0)),
+                    ),
+                    line,
+                ));
+
+                // the waveform, one column every 2 pixels
+                let columns = (width / 2.0).max(1.0) as usize;
+                let w = width / columns as f32;
+                let colors = [
+                    hsla(0.58, 0.85, 0.55, 0.85),
+                    hsla(0.08, 0.9, 0.55, 0.85),
+                    hsla(0.0, 0.0, 0.95, 0.85),
+                ];
+                for c in 0..columns {
+                    let a = from + span * c as f64 / columns as f64;
+                    let b = from + span * (c + 1) as f64 / columns as f64;
+                    let s = slice_between(&data.wave, a, b);
+                    let x = bounds.origin.x + px(c as f32 * w);
+                    // widest first, so the narrower bands draw on top
+                    for (value, color) in [s.low, s.mid, s.high].into_iter().zip(colors) {
+                        let half = value as f32 / 255.0 * centre;
+                        if half < 0.5 {
+                            continue;
+                        }
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                point(x, bounds.origin.y + px(centre - half)),
+                                size(px(w.max(1.0)), px(2.0 * half)),
+                            ),
+                            color,
+                        ));
                     }
+                }
+
+                // the beat grid: beats when there's room, else bars, else 8-bar phrases
+                if let (Some(bpm), Some(offset)) = (data.bpm, data.grid_offset_s) {
+                    let beat = 60.0 / bpm;
+                    let beat_px = beat / span * width as f64;
+                    let step = [1i64, 4, 32].into_iter().find(|n| beat_px * *n as f64 >= 6.0);
+                    if let Some(step) = step {
+                        let first = ((from.max(0.0) - offset) / beat).ceil() as i64;
+                        let first = first + (step - first.rem_euclid(step)) % step;
+                        let mut k = first;
+                        loop {
+                            let t = offset + k as f64 * beat;
+                            if t > to.min(data.duration_s) {
+                                break;
+                            }
+                            let strong = if step == 1 {
+                                k.rem_euclid(4) == 0
+                            } else {
+                                k.rem_euclid(32) == 0
+                            };
+                            let alpha = if strong { 0.45 } else { 0.18 };
+                            window.paint_quad(fill(
+                                Bounds::new(point(x_of(t), bounds.origin.y), size(px(1.0), bounds.size.height)),
+                                hsla(0.0, 0.0, 1.0, alpha),
+                            ));
+                            k += step;
+                        }
+                    }
+                }
+
+                if let Some(at) = playhead.filter(|t| (from..=to).contains(t)) {
                     window.paint_quad(fill(
                         Bounds::new(
-                            point(x, bounds.origin.y + px(centre - half)),
-                            size(px(w.max(1.0)), px(2.0 * half)),
+                            point(x_of(at) - px(1.0), bounds.origin.y),
+                            size(px(2.0), bounds.size.height),
                         ),
-                        color.opacity(0.85),
+                        playhead_color,
                     ));
                 }
-            }
-        },
-    )
-    .size_full();
+            },
+        )
+        .size_full();
 
-    let marks = cues
+        let marks = self
+            .data
+            .cues
+            .iter()
+            .filter(|c| (from..=to).contains(&c.time_s))
+            .map(|c| {
+                let at = ((c.time_s - from) / span) as f32;
+                let (color, text) = match c.hot_letter() {
+                    Some(letter) => (theme.green, letter.to_string()),
+                    None if c.loop_s.is_some() => (theme.yellow, "↻".to_string()),
+                    None => (theme.red, String::new()),
+                };
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(relative(at))
+                    .w(px(1.))
+                    .bg(color)
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left(px(2.))
+                            .text_xs()
+                            .text_color(color)
+                            .child(text),
+                    )
+            })
+            .collect::<Vec<_>>();
+
+        let duration = self.data.duration_s;
+        div()
+            .id(self.id)
+            .relative()
+            .w_full()
+            .h(px(self.height))
+            .rounded(px(4.))
+            .bg(hsla(0.0, 0.0, 0.05, 1.0))
+            .overflow_hidden()
+            .child(picture)
+            .children(marks)
+            .when_some(self.seek, move |el, seek| {
+                el.cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                        let b = drawn.get();
+                        let width = f32::from(b.size.width);
+                        if width <= 0.0 {
+                            return;
+                        }
+                        let x = f32::from(event.position.x - b.origin.x) / width;
+                        let t = (from + span * x as f64).clamp(0.0, duration);
+                        seek(t, window, cx);
+                    })
+            })
+    }
+}
+
+/// The loudest of the slices between two times (seconds); empty outside the track.
+fn slice_between(wave: &Waveform, from_s: f64, to_s: f64) -> Slice {
+    let n = wave.slices.len() as i64;
+    let a = (from_s * SLICES_PER_SECOND).floor() as i64;
+    let b = ((to_s * SLICES_PER_SECOND).floor() as i64).max(a + 1);
+    let (a, b) = (a.clamp(0, n), b.clamp(0, n));
+    wave.slices[a as usize..b as usize]
         .iter()
-        .filter(|_| duration_s > 0.0)
-        .map(|c| {
-            let at = (c.time_s / duration_s).clamp(0.0, 1.0) as f32;
-            let (color, text) = match c.hot_letter() {
-                Some(letter) => (theme.green, letter.to_string()),
-                None if c.loop_s.is_some() => (theme.yellow, "↻".to_string()),
-                None => (theme.red, String::new()),
-            };
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left(relative(at))
-                .w(px(1.))
-                .bg(color)
-                .child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left(px(2.))
-                        .text_xs()
-                        .text_color(color)
-                        .child(text),
-                )
+        .fold(Slice::default(), |acc, s| Slice {
+            peak: acc.peak.max(s.peak),
+            low: acc.low.max(s.low),
+            mid: acc.mid.max(s.mid),
+            high: acc.high.max(s.high),
         })
-        .collect::<Vec<_>>();
-
-    div()
-        .relative()
-        .w_full()
-        .h(px(height))
-        .rounded(px(4.))
-        .bg(hsla(0.0, 0.0, 0.05, 1.0))
-        .overflow_hidden()
-        .child(picture)
-        .children(marks)
 }

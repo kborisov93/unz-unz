@@ -1,22 +1,52 @@
-//! The player bar at the bottom of the window. It belongs to the workspace, not to
+//! The player at the bottom of the window. It belongs to the workspace, not to
 //! a page, so the music keeps playing while you move around the app.
+//!
+//! Two sizes: **Mini**, one line (play, title, seek bar), and **Deck**, like a
+//! CDJ's screen: the picture, the track's facts, a few bars around the playhead
+//! with the beat grid, and the whole track below (click anywhere to go there).
 
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use unz_core::analysis::key::Key;
+use unz_core::store::{self, TrackRow};
 
 use crate::audio::Player;
+use crate::data::{AppData, quality_chip};
+use crate::waveform_view::{Seek, WaveData, WaveView};
 
 /// Asks the workspace to show a track's page (a click on the title).
 pub struct OpenTrack(pub i64);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum View {
+    Mini,
+    Deck,
+}
+
+impl View {
+    fn name(self) -> &'static str {
+        match self {
+            View::Mini => "mini",
+            View::Deck => "deck",
+        }
+    }
+}
+
+/// Bars shown either side of the playhead in the deck's zoomed waveform.
+const ZOOM_BARS: f64 = 4.0;
+/// Seconds either side when the tempo isn't known.
+const ZOOM_SECONDS: f64 = 8.0;
+
 pub struct PlayerBar {
+    data: Entity<AppData>,
     player: Player,
     /// The seek bar, 0-1 of the track.
     seek: Entity<SliderState>,
@@ -25,6 +55,9 @@ pub struct PlayerBar {
     /// While you drag the seek bar, it isn't moved along with the music.
     dragging: bool,
     error: Option<SharedString>,
+    view: View,
+    /// What the analysis found in the file playing (empty until read).
+    wave: WaveData,
     _tick: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -32,7 +65,7 @@ pub struct PlayerBar {
 impl EventEmitter<OpenTrack> for PlayerBar {}
 
 impl PlayerBar {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(data: Entity<AppData>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let seek = cx.new(|_| SliderState::new().min(0.).max(1.).step(0.001));
         let subscription = cx.subscribe_in(&seek, window, |this, _, event, _, cx| match event {
             SliderEvent::Change(_) => this.dragging = true,
@@ -44,12 +77,19 @@ impl PlayerBar {
                 cx.notify();
             }
         });
+        let view = match data.read(cx).settings().ui.player_view.as_str() {
+            "deck" => View::Deck,
+            _ => View::Mini,
+        };
         PlayerBar {
+            data,
             player: Player::default(),
             seek,
             duration_hint: None,
             dragging: false,
             error: None,
+            view,
+            wave: WaveData::default(),
             _tick: None,
             _subscriptions: vec![subscription],
         }
@@ -67,13 +107,17 @@ impl PlayerBar {
     ) {
         self.error = None;
         self.duration_hint = duration_hint;
+        self.wave = WaveData::default();
         if let Err(e) = self.player.play(&path, label, track_id) {
             self.error = Some(format!("Can't play it: {e:#}").into());
         }
-        // move the seek bar along with the music, four times a second
+        self.read_wave(path, track_id, cx);
+        // move the seek bar and the playhead along with the music: smoothly
+        // when the deck's zoomed waveform scrolls, else four times a second
         self._tick = Some(cx.spawn_in(window, async move |this, cx| {
+            let mut wait = Duration::from_millis(250);
             loop {
-                cx.background_executor().timer(Duration::from_millis(250)).await;
+                cx.background_executor().timer(wait).await;
                 let still_here = this.update_in(cx, |bar, window, cx| {
                     if !bar.dragging
                         && let Some(length) = bar.length()
@@ -85,13 +129,42 @@ impl PlayerBar {
                         bar.error = Some(format!("Can't play it: {e}").into());
                     }
                     cx.notify();
+                    let smooth = bar.view == View::Deck && !bar.player.paused() && !bar.wave.is_empty();
+                    Duration::from_millis(if smooth { 33 } else { 250 })
                 });
-                if still_here.is_err() {
-                    break;
+                match still_here {
+                    Ok(next) => wait = next,
+                    Err(_) => break,
                 }
             }
         }));
         cx.notify();
+    }
+
+    /// Reads the waveform, grid and cues of the file, off the UI thread.
+    fn read_wave(&mut self, path: PathBuf, track_id: i64, cx: &mut Context<Self>) {
+        let db = self.data.read(cx).db().clone();
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_spawn(async move {
+                    let conn = db.connect()?;
+                    anyhow::Ok(store::file_analysis(&conn, &path.to_string_lossy())?)
+                })
+                .await;
+            this.update(cx, |bar, cx| {
+                if bar.playing() != Some(track_id) {
+                    return;
+                }
+                match found {
+                    Ok(Some(a)) => bar.wave = WaveData::from_analysis(&a),
+                    Ok(None) => {}
+                    Err(e) => log::warn!("reading the analysis of track {track_id}: {e:#}"),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// The track playing now, if any.
@@ -104,6 +177,7 @@ impl PlayerBar {
             .loaded()
             .and_then(|l| l.duration_s)
             .or(self.duration_hint)
+            .or(Some(self.wave.duration_s))
             .filter(|d| *d > 0.0)
     }
 
@@ -111,7 +185,280 @@ impl PlayerBar {
         self.player.stop();
         self._tick = None;
         self.error = None;
+        self.wave = WaveData::default();
         cx.notify();
+    }
+
+    fn set_view(&mut self, view: View, cx: &mut Context<Self>) {
+        self.view = view;
+        let name = view.name();
+        self.data.update(cx, |d, cx| {
+            d.change(cx, move |c| unz_core::config::save(c, "ui.player_view", name.into()))
+        });
+        cx.notify();
+    }
+
+    /// A click on a waveform: go there.
+    fn seeker(cx: &mut Context<Self>) -> Seek {
+        let bar = cx.entity().downgrade();
+        Rc::new(move |t, _, cx| {
+            bar.update(cx, |bar, cx| {
+                bar.player.seek(t);
+                cx.notify();
+            })
+            .ok();
+        })
+    }
+
+    fn play_button(&self, cx: &mut Context<Self>) -> Button {
+        let paused = self.player.paused();
+        Button::new("player-toggle")
+            .icon(if paused { IconName::Play } else { IconName::Pause })
+            .primary()
+            .tooltip(if paused { "Play" } else { "Pause" })
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.player.toggle_pause();
+                cx.notify();
+            }))
+    }
+
+    fn close_button(&self, cx: &mut Context<Self>) -> Button {
+        Button::new("player-stop")
+            .icon(IconName::X)
+            .ghost()
+            .small()
+            .tooltip("Close the player")
+            .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
+    }
+
+    fn view_button(&self, cx: &mut Context<Self>) -> Button {
+        let (icon, tip, other) = match self.view {
+            View::Mini => (IconName::Maximize2, "Bigger player, with the waveform", View::Deck),
+            View::Deck => (IconName::Minimize2, "Smaller player", View::Mini),
+        };
+        Button::new("player-view")
+            .icon(icon)
+            .ghost()
+            .small()
+            .tooltip(tip)
+            .on_click(cx.listener(move |this, _, _, cx| this.set_view(other, cx)))
+    }
+
+    /// The track playing, as the list knows it.
+    fn row(&self, cx: &App) -> Option<TrackRow> {
+        let id = self.playing()?;
+        self.data
+            .read(cx)
+            .snapshot()
+            .tracks
+            .iter()
+            .find(|r| r.track.id == id)
+            .cloned()
+    }
+
+    fn mini(&mut self, label: SharedString, track_id: i64, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let length = self.length();
+        let picture = self
+            .row(cx)
+            .and_then(|r| self.data.read(cx).snapshot().picture(&r.track));
+        h_flex()
+            .h(px(56.))
+            .px_6()
+            .gap_3()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().secondary)
+            .child(self.play_button(cx))
+            .when_some(picture, |row, picture| {
+                row.child(img(picture).size(px(36.)).rounded(px(3.)).flex_none())
+            })
+            .child(
+                div()
+                    .id("player-title")
+                    .w(px(320.))
+                    .truncate()
+                    .cursor_pointer()
+                    .hover(|s| s.underline())
+                    .child(label)
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenTrack(track_id)))),
+            )
+            .child(
+                div()
+                    .w(px(44.))
+                    .text_sm()
+                    .text_color(muted)
+                    .child(clock(self.player.position())),
+            )
+            .when_some(length, |row, length| {
+                row.child(div().flex_1().child(Slider::new(&self.seek)))
+                    .child(div().w(px(44.)).text_sm().text_color(muted).child(clock(length)))
+            })
+            .when(length.is_none(), |row| row.child(div().flex_1()))
+            .when_some(self.error.clone(), |row, e| {
+                row.child(
+                    div()
+                        .max_w(px(280.))
+                        .truncate()
+                        .text_xs()
+                        .text_color(cx.theme().danger)
+                        .child(e),
+                )
+            })
+            .child(self.view_button(cx))
+            .child(self.close_button(cx))
+            .into_any_element()
+    }
+
+    fn deck(&mut self, label: SharedString, track_id: i64, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let row = self.row(cx);
+        let snapshot = self.data.read(cx).snapshot();
+        let picture = row.as_ref().and_then(|r| snapshot.picture(&r.track));
+        let notation = snapshot.settings.analysis.key_notation;
+        let at = self.player.position();
+        let length = self.length();
+
+        // title, artist and the facts a DJ looks at
+        let (title, artist) = match &row {
+            Some(r) => (r.track.full_title(), r.track.artist.clone()),
+            None => (label.to_string(), String::new()),
+        };
+        let mut facts: Vec<String> = Vec::new();
+        if let Some(r) = &row {
+            if let Some(bpm) = r.file.bpm.or(self.wave.bpm) {
+                facts.push(format!("{bpm:.1} BPM"));
+            }
+            if let Some(key) = r.file.key.as_deref().and_then(Key::parse) {
+                facts.push(key.written(notation));
+            }
+            if let Some(e) = r.file.energy {
+                facts.push(format!("energy {e}/10"));
+            }
+            let file = r.track.quality();
+            if !file.is_empty() {
+                facts.push(file);
+            }
+        }
+        let chip = row.as_ref().and_then(|r| quality_chip(&r.track, cx));
+
+        let seek = Self::seeker(cx);
+        let waves = if self.wave.is_empty() {
+            v_flex().child(
+                div()
+                    .h(px(60.))
+                    .flex()
+                    .items_center()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child("No waveform yet: the file hasn't been analyzed."),
+            )
+        } else {
+            let around = match self.wave.bpm {
+                Some(bpm) => ZOOM_BARS * 240.0 / bpm,
+                None => ZOOM_SECONDS,
+            };
+            v_flex()
+                .gap_2()
+                .child(
+                    WaveView::around("deck-zoom", &self.wave, at, around, 96.0)
+                        .on_seek(seek.clone())
+                        .render(cx),
+                )
+                .child(
+                    WaveView::whole("deck-whole", &self.wave, 40.0)
+                        .playhead(Some(at))
+                        .on_seek(seek)
+                        .render(cx),
+                )
+        };
+
+        v_flex()
+            .px_6()
+            .py_3()
+            .gap_3()
+            .border_t_1()
+            .border_color(theme.border)
+            .bg(theme.secondary)
+            .child(
+                h_flex()
+                    .gap_4()
+                    .items_start()
+                    .child(match picture {
+                        Some(picture) => img(picture)
+                            .size(px(148.))
+                            .rounded(px(4.))
+                            .flex_none()
+                            .into_any_element(),
+                        None => div()
+                            .size(px(148.))
+                            .rounded(px(4.))
+                            .flex_none()
+                            .bg(theme.muted)
+                            .into_any_element(),
+                    })
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_2()
+                            .child(
+                                h_flex()
+                                    .gap_3()
+                                    .items_start()
+                                    .child(
+                                        v_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(
+                                                div()
+                                                    .id("deck-title")
+                                                    .text_lg()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .truncate()
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.underline())
+                                                    .child(title)
+                                                    .on_click(
+                                                        cx.listener(move |_, _, _, cx| cx.emit(OpenTrack(track_id))),
+                                                    ),
+                                            )
+                                            .child(
+                                                h_flex()
+                                                    .gap_2()
+                                                    .text_sm()
+                                                    .text_color(theme.muted_foreground)
+                                                    .child(div().truncate().child(artist))
+                                                    .when(!facts.is_empty(), |r| r.child("·"))
+                                                    .child(div().flex_none().child(facts.join(" · ")))
+                                                    .children(chip),
+                                            ),
+                                    )
+                                    .when_some(self.error.clone(), |row, e| {
+                                        row.child(
+                                            div()
+                                                .max_w(px(280.))
+                                                .truncate()
+                                                .text_xs()
+                                                .text_color(theme.danger)
+                                                .child(e),
+                                        )
+                                    })
+                                    .child(self.view_button(cx))
+                                    .child(self.close_button(cx)),
+                            )
+                            .child(waves),
+                    ),
+            )
+            .child(h_flex().gap_3().child(self.play_button(cx)).child(
+                div().text_sm().text_color(theme.muted_foreground).child(match length {
+                    Some(length) => {
+                        format!("{} / {}  ·  −{}", clock(at), clock(length), clock(length - at))
+                    }
+                    None => clock(at),
+                }),
+            ))
+            .into_any_element()
     }
 }
 
@@ -145,62 +492,11 @@ impl Render for PlayerBar {
                 None => div().into_any_element(),
             };
         };
-        let paused = self.player.paused();
-        let muted = cx.theme().muted_foreground;
-        let position = clock(self.player.position());
-        let length = self.length();
-        h_flex()
-            .h(px(56.))
-            .px_6()
-            .gap_3()
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().secondary)
-            .child(
-                Button::new("player-toggle")
-                    .icon(if paused { IconName::Play } else { IconName::Pause })
-                    .primary()
-                    .tooltip(if paused { "Play" } else { "Pause" })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.player.toggle_pause();
-                        cx.notify();
-                    })),
-            )
-            .child(
-                div()
-                    .id("player-title")
-                    .w(px(320.))
-                    .truncate()
-                    .cursor_pointer()
-                    .hover(|s| s.underline())
-                    .child(loaded.label.clone())
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenTrack(loaded.track_id)))),
-            )
-            .child(div().w(px(44.)).text_sm().text_color(muted).child(position))
-            .when_some(length, |row, length| {
-                row.child(div().flex_1().child(Slider::new(&self.seek)))
-                    .child(div().w(px(44.)).text_sm().text_color(muted).child(clock(length)))
-            })
-            .when(length.is_none(), |row| row.child(div().flex_1()))
-            .when_some(self.error.clone(), |row, e| {
-                row.child(
-                    div()
-                        .max_w(px(280.))
-                        .truncate()
-                        .text_xs()
-                        .text_color(cx.theme().danger)
-                        .child(e),
-                )
-            })
-            .child(
-                Button::new("player-stop")
-                    .icon(IconName::X)
-                    .ghost()
-                    .small()
-                    .tooltip("Close the player")
-                    .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
-            )
-            .into_any_element()
+        let label: SharedString = loaded.label.clone().into();
+        match self.view {
+            View::Mini => self.mini(label, loaded.track_id, cx),
+            View::Deck => self.deck(label, loaded.track_id, cx),
+        }
     }
 }
 

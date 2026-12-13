@@ -191,10 +191,19 @@ impl AppData {
             data.engine.take();
             async {}
         });
+        // the saved settings now, not after the first load: pages read their
+        // remembered layout (column widths, player size) when they're made
+        let settings = db
+            .connect()
+            .and_then(|c| base.with_overrides(&c))
+            .unwrap_or_else(|_| base.clone());
         AppData {
             db,
             base,
-            snapshot: Snapshot::default(),
+            snapshot: Snapshot {
+                settings,
+                ..Snapshot::default()
+            },
             loaded: false,
             error: None,
             notice: None,

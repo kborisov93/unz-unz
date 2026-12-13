@@ -12,14 +12,14 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::Value;
 use unz_core::actions::{self, CandidateRow, TrackDetail};
-use unz_core::analysis::{self, cues::Cue, key::Key, waveform::Waveform};
+use unz_core::analysis::{self, key::Key};
 use unz_core::models::TrackStatus;
 use unz_core::quality;
 use unz_core::tagging::{self, Field, TagState, clean, online};
 
 use crate::data::{AppData, ago, duration, local_time, quality_chip, size, status_chip};
 use crate::player::PlayerBar;
-use crate::waveform_view::waveform;
+use crate::waveform_view::{WaveData, WaveView};
 
 /// Asks the workspace to go back to the page you came from (or to close the
 /// panel beside the track list).
@@ -952,13 +952,8 @@ impl Render for TrackPage {
             if let Some(g) = a.grid_offset_s {
                 facts.push(format!("first downbeat at {g:.3} s"));
             }
-            let cues: Vec<Cue> = a
-                .cues
-                .as_deref()
-                .and_then(|c| serde_json::from_str(c).ok())
-                .unwrap_or_default();
-            let wave = a.waveform.as_deref().and_then(Waveform::from_bytes).unwrap_or_default();
-            let duration = a.duration_s.unwrap_or_default();
+            let wave = WaveData::from_analysis(a);
+            let cues = wave.cues.clone();
             let bar = a.bpm.map(|b| 240.0 / b);
             let cue_rows = cues.iter().map(|c| {
                 let what = match (c.hot_letter(), c.loop_s) {
@@ -983,7 +978,7 @@ impl Render for TrackPage {
                         .child(div().flex_1().min_w_0().text_sm().child(facts.join(" · ")))
                         .child(div().flex_none().child(analyze)),
                 )
-                .child(waveform(&wave, &cues, duration, 90.0, cx))
+                .child(WaveView::whole("track-wave", &wave, 90.0).render(cx))
                 .children(cue_rows)
                 .child(
                     div()

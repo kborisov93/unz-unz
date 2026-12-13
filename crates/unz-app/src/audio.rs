@@ -252,13 +252,16 @@ mod output {
     /// A PulseAudio playback stream; closing it stops the sound.
     pub struct Output {
         stream: Option<PlaybackStream>,
-        _client: Client,
+        _client: Option<Client>,
         rate: u32,
     }
 
     impl Output {
         /// Plays at the file's own rate: the server converts if it needs to.
         pub fn start(shared: Arc<Shared>, rate: u32) -> Result<Output> {
+            if std::env::var("UNZ_AUDIO").is_ok_and(|v| v == "silent") {
+                return Ok(Output::silent(shared, rate));
+            }
             let socket = pulseaudio::socket_path_from_env().context("no sound server (PulseAudio) found")?;
             let socket = std::os::unix::net::UnixStream::connect(&socket)
                 .with_context(|| format!("can't reach the sound server at {}", socket.display()))?;
@@ -315,9 +318,30 @@ mod output {
                     .context("could not open a sound stream")?;
             Ok(Output {
                 stream: Some(stream),
-                _client: client,
+                _client: Some(client),
                 rate,
             })
+        }
+
+        /// Plays at the right speed but makes no sound (`UNZ_AUDIO=silent`):
+        /// for trying the player on a computer without speakers.
+        fn silent(shared: Arc<Shared>, rate: u32) -> Output {
+            let tick = std::time::Duration::from_millis(20);
+            let mut samples = vec![0.0f32; (rate as usize / 50).max(1) * CHANNELS];
+            std::thread::spawn(move || {
+                loop {
+                    std::thread::sleep(tick);
+                    shared.fill(&mut samples);
+                    if shared.queue.lock().unwrap().stop {
+                        break;
+                    }
+                }
+            });
+            Output {
+                stream: None,
+                _client: None,
+                rate,
+            }
         }
 
         pub fn rate(&self) -> u32 {

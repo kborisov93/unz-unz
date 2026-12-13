@@ -67,7 +67,7 @@ impl Workspace {
     pub fn new(settings: Settings, db: Database, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let data = cx.new(|cx| AppData::new(settings, db, cx));
         let overview = cx.new(|cx| OverviewPage::new(data.clone(), cx));
-        let player = cx.new(|cx| PlayerBar::new(window, cx));
+        let player = cx.new(|cx| PlayerBar::new(data.clone(), window, cx));
         let tracks = cx.new(|cx| TracksView::new(data.clone(), player.clone(), window, cx));
         let sources = cx.new(|cx| SourcesPage::new(data.clone(), window, cx));
         let usb = cx.new(|cx| UsbPage::new(data.clone(), window, cx));
