@@ -420,18 +420,25 @@ pub fn status_chip(status: TrackStatus, cx: &App) -> Div {
 }
 
 /// A small label for a fake or suspect file; nothing for a good one.
-pub fn quality_chip(quality: Option<&str>, cx: &App) -> Option<Div> {
+/// A small label for how the file sounds; nothing when it's fine.
+pub fn quality_chip(t: &unz_core::models::Track, cx: &App) -> Option<Div> {
     let theme = cx.theme();
-    let (fg, label) = match quality? {
-        "fake" => (theme.red, "fake"),
-        "suspect" => (theme.yellow, "check"),
-        _ => return None,
+    let (fg, label) = if t.upgrading() {
+        (theme.yellow, "finding better")
+    } else {
+        match t.quality_grade.as_deref()? {
+            "audible" if t.quality_accepted => (theme.yellow, "low · on USB"),
+            "audible" => (theme.red, "low quality"),
+            "transparent" => (theme.muted_foreground, "from MP3"),
+            _ => return None,
+        }
     };
     Some(
         div()
             .px_1()
             .rounded(px(4.))
             .text_xs()
+            .whitespace_nowrap()
             .bg(fg.opacity(0.16))
             .text_color(fg)
             .child(label),

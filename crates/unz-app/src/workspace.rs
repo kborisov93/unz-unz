@@ -2,6 +2,7 @@
 
 use gpui_kit::assets::IconName; // the full Lucide catalogue; component::IconName has only the built-in ones
 use gpui_kit::component::button::{Button, ButtonRounded, ButtonVariants as _};
+use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::sidebar::{Sidebar, SidebarFooter, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _; // .when(..) and .when_some(..)
@@ -16,8 +17,8 @@ use crate::overview::{OpenSettings, OverviewPage};
 use crate::player::{OpenTrack, PlayerBar};
 use crate::settings_page::SettingsPage;
 use crate::sources::SourcesPage;
-use crate::track_page::{GoBack, TrackPage};
-use crate::tracks::TracksView;
+use crate::track_page::{Expand, GoBack, TrackPage};
+use crate::tracks::{Filter, TracksView};
 use crate::usb_page::UsbPage;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -57,6 +58,8 @@ pub struct Workspace {
     page: Page,
     /// Where "Back" on a track's page goes.
     previous: Page,
+    /// The track page sits beside the track list instead of replacing it.
+    docked: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -79,8 +82,20 @@ impl Workspace {
             cx.subscribe(&player, |this, _, e: &OpenTrack, cx| this.open_track(e.0, cx)),
             cx.subscribe(&overview, |this, _, _: &OpenSettings, cx| this.open(Page::Settings, cx)),
             cx.subscribe(&track, |this, _, _: &GoBack, cx| {
-                let back = this.previous;
-                this.open(back, cx);
+                if this.docked && matches!(this.page, Page::Tracks | Page::Review) {
+                    this.docked = false;
+                    cx.notify();
+                } else {
+                    let back = this.previous;
+                    this.open(back, cx);
+                }
+            }),
+            cx.subscribe(&track, |this, _, _: &Expand, cx| {
+                this.docked = false;
+                this.previous = this.page;
+                this.page = Page::Track;
+                this.track.update(cx, |t, cx| t.set_docked(false, cx));
+                cx.notify();
             }),
         ];
         Workspace {
@@ -94,16 +109,24 @@ impl Workspace {
             player,
             page: Page::Overview,
             previous: Page::Overview,
+            docked: false,
             _subscriptions: subscriptions,
         }
     }
 
+    /// Beside the list on the track pages (the list stays as it is), else a page of its own.
     fn open_track(&mut self, id: i64, cx: &mut Context<Self>) {
         self.track.update(cx, |t, cx| t.open(id, cx));
-        if self.page != Page::Track {
-            self.previous = self.page;
+        let docked = matches!(self.page, Page::Tracks | Page::Review);
+        self.track.update(cx, |t, cx| t.set_docked(docked, cx));
+        if docked {
+            self.docked = true;
+        } else {
+            if self.page != Page::Track {
+                self.previous = self.page;
+            }
+            self.page = Page::Track;
         }
-        self.page = Page::Track;
         cx.notify();
     }
 
@@ -112,8 +135,8 @@ impl Workspace {
         match page {
             Page::Review => self
                 .tracks
-                .update(cx, |t, cx| t.set_filter(Some(TrackStatus::NeedsReview), cx)),
-            Page::Tracks if self.page == Page::Review => self.tracks.update(cx, |t, cx| t.set_filter(None, cx)),
+                .update(cx, |t, cx| t.set_filter(Filter::Status(TrackStatus::NeedsReview), cx)),
+            Page::Tracks if self.page == Page::Review => self.tracks.update(cx, |t, cx| t.set_filter(Filter::All, cx)),
             _ => {}
         }
         if page == Page::Settings && self.page != Page::Settings {
@@ -196,21 +219,28 @@ impl Workspace {
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.data.read(cx).snapshot().work_state();
-        let (icon, label, tip) = match state {
-            WorkState::Running => (IconName::Pause, "running", "Pause syncing and downloading"),
-            WorkState::Paused => (IconName::Play, "paused", "Resume syncing and downloading"),
-            WorkState::PartlyPaused => (IconName::Play, "partly paused", "Resume syncing and downloading"),
+        let (label, tip) = match state {
+            WorkState::Running => ("Sync on", "Following your lists and downloading. Click to pause both."),
+            WorkState::Paused => ("Sync off", "Paused: nothing is synced or downloaded. Click to start."),
+            WorkState::PartlyPaused => (
+                "Sync partly on",
+                "Syncing or downloading is paused (Settings). Click to start both.",
+            ),
         };
         let toggle = Button::new("work-toggle")
-            .icon(icon)
-            .large()
-            .rounded(ButtonRounded::Size(px(20.)))
+            .icon(if state == WorkState::Paused {
+                IconName::CirclePause
+            } else {
+                IconName::RefreshCw
+            })
+            .label(label)
+            .rounded(ButtonRounded::Size(px(16.)))
             .tooltip(tip)
             .on_click(cx.listener(|this, _, _, cx| this.data.update(cx, |data, cx| data.toggle_work(cx))));
-        let toggle = if state == WorkState::Running {
-            toggle
-        } else {
-            toggle.primary()
+        let toggle = match state {
+            WorkState::Running => toggle.success(),
+            WorkState::PartlyPaused => toggle.warning(),
+            WorkState::Paused => toggle.outline(),
         };
         h_flex()
             .h(px(64.))
@@ -234,13 +264,6 @@ impl Workspace {
                 row.child(div().max_w(px(420.)).truncate().text_xs().text_color(color).child(text))
             })
             .child(toggle)
-            .child(
-                div()
-                    .w(px(110.))
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(label),
-            )
     }
 }
 
@@ -265,7 +288,28 @@ impl Render for Workspace {
             }
         };
         // the track table scrolls by itself; the other pages scroll as a whole
-        let body = if matches!(self.page, Page::Tracks | Page::Review) {
+        let body = if matches!(self.page, Page::Tracks | Page::Review) && self.docked && data.loaded() {
+            div()
+                .flex_1()
+                .min_h_0()
+                .child(
+                    h_resizable("tracks-split")
+                        .child(resizable_panel().child(div().size_full().p_6().pr_3().child(page)))
+                        .child(
+                            resizable_panel().size(px(560.)).size_range(px(400.)..px(1100.)).child(
+                                div()
+                                    .id("docked-track")
+                                    .size_full()
+                                    .overflow_y_scroll()
+                                    .p_4()
+                                    .border_l_1()
+                                    .border_color(cx.theme().border)
+                                    .child(self.track.clone()),
+                            ),
+                        ),
+                )
+                .into_any_element()
+        } else if matches!(self.page, Page::Tracks | Page::Review) {
             div().flex_1().min_h_0().p_6().child(page).into_any_element()
         } else {
             div()

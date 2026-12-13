@@ -32,6 +32,7 @@ pub struct Settings {
     pub analysis: AnalysisSettings,
     pub tagging: TaggingSettings,
     pub usb: UsbSettings,
+    pub ui: UiSettings,
 }
 
 impl Default for Settings {
@@ -51,6 +52,7 @@ impl Default for Settings {
             analysis: AnalysisSettings::default(),
             tagging: TaggingSettings::default(),
             usb: UsbSettings::default(),
+            ui: UiSettings::default(),
         }
     }
 }
@@ -342,6 +344,18 @@ impl Default for TaggingSettings {
 }
 
 /// The Rekordbox USB export.
+/// How the app looks: kept across restarts.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiSettings {
+    /// Track table column widths in pixels, by column.
+    pub track_columns: std::collections::BTreeMap<String, f32>,
+    /// The track table: "list" (one line per track) or "waveforms" (artwork and waveform).
+    pub track_view: String,
+    /// The player: "mini" (a bar) or "deck" (artwork, waveform with the beat grid, details).
+    pub player_view: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UsbSettings {
@@ -400,6 +414,9 @@ pub const EDITABLE: &[&str] = &[
     "usb.device_library",
     "usb.one_library",
     "usb.sources",
+    "ui.track_columns",
+    "ui.track_view",
+    "ui.player_view",
 ];
 
 /// Variables of a Docker slskd setup that mean the same as one of our settings.

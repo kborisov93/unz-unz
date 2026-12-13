@@ -7,7 +7,7 @@ use std::sync::Arc;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::Value;
@@ -17,12 +17,16 @@ use unz_core::models::TrackStatus;
 use unz_core::quality;
 use unz_core::tagging::{self, Field, TagState, clean, online};
 
-use crate::data::{AppData, ago, duration, local_time, size, status_chip};
+use crate::data::{AppData, ago, duration, local_time, quality_chip, size, status_chip};
 use crate::player::PlayerBar;
 use crate::waveform_view::waveform;
 
-/// Asks the workspace to go back to the page you came from.
+/// Asks the workspace to go back to the page you came from (or to close the
+/// panel beside the track list).
 pub struct GoBack;
+
+/// Asks the workspace to show the docked track as a page of its own.
+pub struct Expand;
 
 pub struct TrackPage {
     data: Entity<AppData>,
@@ -38,10 +42,15 @@ pub struct TrackPage {
     /// The track the edit fields were filled for (so a refresh doesn't undo your typing).
     filled_for: Option<i64>,
     show_misses: bool,
+    /// Beside the track list (narrow, with close and expand buttons) or a page of its own.
+    docked: bool,
+    /// Sections opened or closed by hand; the others follow the track's state.
+    flipped: std::collections::HashSet<&'static str>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<GoBack> for TrackPage {}
+impl EventEmitter<Expand> for TrackPage {}
 
 impl TrackPage {
     pub fn new(data: Entity<AppData>, player: Entity<PlayerBar>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -66,6 +75,8 @@ impl TrackPage {
             query,
             filled_for: None,
             show_misses: false,
+            docked: false,
+            flipped: Default::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -75,6 +86,7 @@ impl TrackPage {
             self.detail = None;
             self.tags = None;
             self.show_misses = false;
+            self.flipped.clear();
         }
         self.track_id = Some(track_id);
         self.reload(cx);
@@ -111,6 +123,33 @@ impl TrackPage {
             .ok();
         })
         .detach();
+    }
+
+    pub fn set_docked(&mut self, docked: bool, cx: &mut Context<Self>) {
+        self.docked = docked;
+        cx.notify();
+    }
+
+    /// A section's title line, which opens and closes it. Returns whether it's open.
+    fn section(&self, key: &'static str, title: String, open_by_default: bool, cx: &mut Context<Self>) -> (Div, bool) {
+        let open = open_by_default != self.flipped.contains(key);
+        let header = h_flex().mt_2().child(
+            Button::new(SharedString::from(format!("section-{key}")))
+                .icon(if open {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                })
+                .label(title)
+                .ghost()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.flipped.remove(key) {
+                        this.flipped.insert(key);
+                    }
+                    cx.notify();
+                })),
+        );
+        (header, open)
     }
 
     /// Puts the track's current values in the edit fields, once per track.
@@ -157,15 +196,6 @@ fn panel(cx: &App) -> Div {
         .bg(cx.theme().secondary)
 }
 
-/// A section title.
-fn heading(text: impl Into<SharedString>) -> Div {
-    div()
-        .mt_4()
-        .text_lg()
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(text.into())
-}
-
 /// A two-column list of names and values.
 fn key_values(rows: Vec<(String, String)>, cx: &App) -> Div {
     let muted = cx.theme().muted_foreground;
@@ -207,19 +237,6 @@ impl TrackPage {
         let theme = cx.theme().clone();
         let settings = self.data.read(cx).settings().matching.clone();
         let Some(track_id) = self.track_id else { return div() };
-        let header = h_flex()
-            .px_3()
-            .py_2()
-            .gap_3()
-            .text_xs()
-            .text_color(theme.muted_foreground)
-            .child(div().w(px(44.)).child("Score"))
-            .child(div().flex_1().child("File"))
-            .child(div().w(px(130.)).child("Format"))
-            .child(div().w(px(70.)).child("Length"))
-            .child(div().w(px(140.)).child("Peer"))
-            .child(div().w(px(190.)).child("Why"))
-            .child(div().w(px(96.)));
         let lines = rows.iter().enumerate().map(|(i, c)| {
             let score_color = if c.score >= settings.auto_threshold {
                 theme.green
@@ -248,10 +265,24 @@ impl TrackPage {
                     )
                 }),
             };
+            let peer = format!(
+                "{} · {} · {} KB/s",
+                c.username,
+                if c.peer_free_slot {
+                    "free slot".to_string()
+                } else {
+                    format!("queue {}", c.peer_queue)
+                },
+                c.peer_speed / 1024
+            );
+            let length = match length_diff {
+                Some(d) => format!("{} ±{d:.0}s", duration(c.length_s)),
+                None => duration(c.length_s),
+            };
             let candidate_id = c.id;
             let button = Button::new(SharedString::from(format!("pick-{candidate_id}")))
                 .label("Download")
-                .small()
+                .xsmall()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.data.update(cx, |data, cx| data.pick(track_id, candidate_id, cx));
                 }));
@@ -264,11 +295,13 @@ impl TrackPage {
                 .px_3()
                 .py_2()
                 .gap_3()
-                .border_t_1()
+                .items_start()
+                .when(i > 0, |row| row.border_t_1())
                 .border_color(theme.border)
                 .child(
                     div()
-                        .w(px(44.))
+                        .w(px(28.))
+                        .flex_none()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(score_color)
                         .child(format!("{:.0}", c.score)),
@@ -277,59 +310,164 @@ impl TrackPage {
                     v_flex()
                         .flex_1()
                         .min_w_0()
-                        .child(div().truncate().child(c.file_name().to_string()))
+                        .gap_0p5()
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_sm()
+                                        .child(c.file_name().to_string()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(format!("{} · {} · {length}", c.quality(), size(Some(c.size)))),
+                                ),
+                        )
                         .child(
                             div()
                                 .truncate()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(c.folder().to_string()),
+                                .child(format!("{} · {peer}", c.folder())),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(if kind == Kind::Failed {
+                                    theme.danger
+                                } else {
+                                    theme.muted_foreground
+                                })
+                                .child(why),
                         ),
                 )
-                .child(
-                    div()
-                        .w(px(130.))
-                        .text_sm()
-                        .child(format!("{} · {}", c.quality(), size(Some(c.size)))),
-                )
-                .child(div().w(px(70.)).text_sm().child(match length_diff {
-                    Some(d) => format!("{} ±{d:.0}s", duration(c.length_s)),
-                    None => duration(c.length_s),
-                }))
-                .child(
-                    v_flex()
-                        .w(px(140.))
-                        .child(div().text_sm().truncate().child(c.username.clone()))
-                        .child(div().text_xs().text_color(theme.muted_foreground).child(format!(
-                            "{} · {} KB/s",
-                            if c.peer_free_slot {
-                                "free slot".to_string()
-                            } else {
-                                format!("queue {}", c.peer_queue)
-                            },
-                            c.peer_speed / 1024
-                        ))),
-                )
-                .child(
-                    div()
-                        .w(px(190.))
-                        .text_xs()
-                        .text_color(if kind == Kind::Failed {
-                            theme.danger
-                        } else {
-                            theme.muted_foreground
-                        })
-                        .child(why),
-                )
-                .child(div().w(px(96.)).flex().justify_end().child(button))
+                .child(div().flex_none().child(button))
         });
         v_flex()
             .rounded(theme.radius)
             .border_1()
             .border_color(theme.border)
             .bg(theme.secondary)
-            .child(header)
             .children(lines)
+    }
+
+    /// What the spectrum says, when the file sounds worse than it should, with
+    /// the picture and what you can do. `None` for a good file.
+    fn quality_notice(&self, detail: &TrackDetail, cx: &mut Context<Self>) -> Option<Div> {
+        let t = &detail.track;
+        let path = t.local_path.as_ref()?;
+        let grade = t.quality_grade.as_deref();
+        if !t.upgrading() && !matches!(grade, Some("audible" | "transparent")) {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let id = t.id;
+        let note = detail
+            .analysis
+            .as_ref()
+            .and_then(|a| a.quality_note.clone())
+            .unwrap_or_default();
+        let (color, title, text) = match (t.quality_search.as_deref(), grade) {
+            (Some("recheck"), _) => (
+                theme.yellow,
+                "Searching again",
+                "Soulseek is searched again for this track; new files will be tried one by one.".to_string(),
+            ),
+            (Some("upgrading"), Some("audible")) => (
+                theme.yellow,
+                "Looking for a better version",
+                "You can hear what this file lost. It stays until a better file comes; the other files found \
+                 are downloaded and checked one by one."
+                    .to_string(),
+            ),
+            (Some("upgrading"), _) => (
+                theme.muted_foreground,
+                "Looking for real lossless",
+                "Made from a good MP3, so it sounds fine. A real lossless file will replace it if one comes."
+                    .to_string(),
+            ),
+            (_, Some("audible")) if t.quality_accepted => (
+                theme.yellow,
+                "Low quality, but on USB sticks",
+                "You accepted it, so it goes on sticks. The flag stays.".to_string(),
+            ),
+            (_, Some("audible")) => (
+                theme.red,
+                "Low quality",
+                "No better version found. It stays off USB sticks unless you accept it.".to_string(),
+            ),
+            _ => (
+                theme.muted_foreground,
+                "Made from an MP3",
+                "It sounds like a good MP3 (you won't hear the difference); no real lossless version found."
+                    .to_string(),
+            ),
+        };
+        let picture = quality::spectrogram_path(&self.data.read(cx).settings().data_dir(), Path::new(path));
+        let picture = picture.exists().then_some(picture);
+        let buttons = h_flex()
+            .gap_2()
+            .flex_wrap()
+            .when(grade == Some("audible") && !t.upgrading(), |row| {
+                let accepted = t.quality_accepted;
+                let button = Button::new("accept")
+                    .icon(if accepted { IconName::Ban } else { IconName::Check })
+                    .label(if accepted {
+                        "Keep off USB sticks"
+                    } else {
+                        "Put on USB sticks anyway"
+                    })
+                    .small()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.data.update(cx, |d, cx| {
+                            d.change(cx, move |c| actions::accept_quality(c, id, !accepted))
+                        });
+                    }));
+                row.child(if accepted { button.ghost() } else { button.warning() })
+            })
+            .when(!t.upgrading(), |row| {
+                row.child(
+                    Button::new("look-again")
+                        .icon(IconName::RefreshCw)
+                        .label("Look for a better version")
+                        .small()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.data.update(cx, |d, cx| {
+                                d.change(cx, move |c| actions::look_for_better(c, &[id]).map(|_| ()))
+                            });
+                        })),
+                )
+            });
+        Some(
+            v_flex()
+                .p_3()
+                .gap_2()
+                .rounded(theme.radius)
+                .border_1()
+                .border_color(color.opacity(0.5))
+                .bg(color.opacity(0.08))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .text_color(color)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(Icon::new(IconName::TriangleAlert).small())
+                        .child(title),
+                )
+                .when(!note.is_empty(), |col| col.child(div().text_sm().child(note)))
+                .child(div().text_xs().text_color(theme.muted_foreground).child(text))
+                .child(buttons)
+                .when_some(picture, |col, picture| {
+                    col.child(img(picture).w_full().h(px(120.)).rounded(px(4.)))
+                }),
+        )
     }
 }
 
@@ -337,16 +475,40 @@ impl Render for TrackPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.fill_inputs(window, cx);
         let theme = cx.theme().clone();
-        let back = Button::new("back")
-            .icon(IconName::ArrowLeft)
-            .label("Back")
-            .ghost()
-            .small()
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(GoBack)));
+        let nav = if self.docked {
+            h_flex()
+                .gap_1()
+                .flex_none()
+                .child(
+                    Button::new("expand")
+                        .icon(IconName::Maximize2)
+                        .ghost()
+                        .small()
+                        .tooltip("Open as a page")
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(Expand))),
+                )
+                .child(
+                    Button::new("close")
+                        .icon(IconName::X)
+                        .ghost()
+                        .small()
+                        .tooltip("Close")
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(GoBack))),
+                )
+        } else {
+            h_flex().flex_none().child(
+                Button::new("back")
+                    .icon(IconName::ArrowLeft)
+                    .label("Back")
+                    .ghost()
+                    .small()
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(GoBack))),
+            )
+        };
         let Some(detail) = self.detail.clone() else {
             return v_flex()
                 .gap_4()
-                .child(h_flex().child(back))
+                .child(h_flex().child(div().flex_1()).child(nav))
                 .child(div().text_color(theme.muted_foreground).child("Loading…"))
                 .into_any_element();
         };
@@ -369,13 +531,14 @@ impl Render for TrackPage {
             facts.push(format!("next search {}", ago(t.next_attempt_at)));
         }
         let actions_row = h_flex()
-            .gap_2()
+            .gap_1()
             .flex_wrap()
             .when(t.local_path.is_some(), |row| {
                 row.child(
                     Button::new("play")
                         .icon(IconName::Play)
                         .label(if playing { "Play again" } else { "Play" })
+                        .small()
                         .primary()
                         .on_click(cx.listener(|this, _, window, cx| this.play(window, cx))),
                 )
@@ -383,6 +546,8 @@ impl Render for TrackPage {
                     Button::new("reveal")
                         .icon(IconName::FolderOpen)
                         .label("Show in folder")
+                        .small()
+                        .ghost()
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(path) = this.detail.as_ref().and_then(|d| d.track.local_path.clone()) {
                                 cx.reveal_path(std::path::Path::new(&path));
@@ -395,6 +560,8 @@ impl Render for TrackPage {
                     Button::new("anyway")
                         .icon(IconName::Download)
                         .label("Download anyway")
+                        .small()
+                        .ghost()
                         .tooltip("Search and download it even though you have a copy")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.data
@@ -406,6 +573,8 @@ impl Render for TrackPage {
                 Button::new("again")
                     .icon(IconName::RefreshCw)
                     .label("Search again")
+                    .small()
+                    .ghost()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.data
                             .update(cx, |d, cx| d.change(cx, move |c| actions::search_again(c, id, None)));
@@ -416,6 +585,7 @@ impl Render for TrackPage {
                     Button::new("ignore")
                         .icon(IconName::Ban)
                         .label("Ignore")
+                        .small()
                         .ghost()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.data
@@ -455,39 +625,46 @@ impl Render for TrackPage {
                 })
         });
 
-        let top = v_flex().gap_2().child(h_flex().child(back)).child(
-            h_flex()
-                .gap_4()
-                .items_start()
-                .when_some(t.artwork_url.clone(), |row, url| {
-                    row.child(img(url).size(px(96.)).rounded(theme.radius).flex_none())
-                })
-                .child(
-                    v_flex()
-                        .gap_2()
-                        .flex_1()
-                        .min_w_0()
-                        .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child(format!(
-                            "{} – {}",
-                            t.artist,
-                            t.full_title()
-                        )))
-                        .child(
-                            h_flex().gap_2().child(status_chip(t.status, cx)).child(
-                                div()
-                                    .text_sm()
-                                    .text_color(theme.muted_foreground)
-                                    .child(facts.join(" · ")),
+        let from = detail
+            .items
+            .first()
+            .map(|item| format!("from {}", item.source_name))
+            .unwrap_or_default();
+        let top = v_flex()
+            .gap_2()
+            .child(
+                h_flex()
+                    .gap_3()
+                    .items_start()
+                    .when_some(t.artwork_url.clone(), |row, url| {
+                        row.child(img(url).size(px(72.)).rounded(theme.radius).flex_none())
+                    })
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(t.full_title()))
+                            .child(div().text_color(theme.muted_foreground).child(t.artist.clone()))
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .flex_wrap()
+                                    .child(status_chip(t.status, cx))
+                                    .children(quality_chip(t, cx))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(facts.join(" · ")),
+                                    )
+                                    .child(div().text_xs().text_color(theme.muted_foreground).child(from)),
                             ),
-                        )
-                        .when_some(t.local_path.clone(), |col, path| {
-                            col.child(div().text_sm().text_color(theme.green).child(path))
-                        })
-                        .children(sources)
-                        .child(actions_row),
-                ),
-        );
-
+                    )
+                    .child(nav),
+            )
+            .child(actions_row);
+        let sources: Vec<_> = sources.collect(); // done now: the closure borrows `theme`
         // ---- the file we have
         let file = t.local_path.as_ref().map(|path| {
             let lf = detail.library_file.as_ref();
@@ -543,7 +720,8 @@ impl Render for TrackPage {
                 ));
             }
             let picture = quality::spectrogram_path(&self.data.read(cx).settings().data_dir(), Path::new(path));
-            let picture = picture.exists().then_some(picture);
+            let shown_above = t.upgrading() || matches!(t.quality_grade.as_deref(), Some("audible" | "transparent"));
+            let picture = (picture.exists() && !shown_above).then_some(picture);
             let tags = actions::sorted(&detail.file_tags);
             v_flex()
                 .gap_3()
@@ -606,9 +784,10 @@ impl Render for TrackPage {
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(div().flex_1().child(Input::new(&self.artist)))
-                            .child(div().flex_1().child(Input::new(&self.title)))
-                            .child(div().w(px(160.)).child(Input::new(&self.mix)))
+                            .flex_wrap()
+                            .child(div().flex_1().min_w(px(140.)).child(Input::new(&self.artist)))
+                            .child(div().flex_1().min_w(px(140.)).child(Input::new(&self.title)))
+                            .child(div().flex_1().min_w(px(120.)).child(Input::new(&self.mix)))
                             .child(Button::new("save-title").label("Save").on_click(cx.listener(
                                 move |this, _, _, cx| {
                                     let artist = this.artist.read(cx).value().to_string();
@@ -691,35 +870,31 @@ impl Render for TrackPage {
 
         let downloads = (!detail.downloads.is_empty()).then(|| {
             panel(cx).children(detail.downloads.iter().map(|d| {
-                h_flex()
-                    .gap_3()
-                    .text_sm()
+                v_flex()
+                    .gap_0p5()
                     .child(
-                        div()
-                            .w(px(80.))
-                            .text_color(theme.muted_foreground)
-                            .child(ago(d.started_at)),
+                        h_flex()
+                            .gap_2()
+                            .text_sm()
+                            .child(div().flex_1().min_w_0().truncate().child(d.file_name.clone()))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(ago(d.started_at)),
+                            ),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(format!("{}  ({})", d.file_name, d.username)),
-                    )
-                    .child(div().w(px(180.)).child(format!(
-                        "{}{}",
+                    .child(div().text_xs().text_color(theme.muted_foreground).child(format!(
+                        "{} · {}{} · {:.0}%",
+                        d.username,
                         d.state,
-                        d.slskd_state.as_ref().map(|s| format!(" · {s}")).unwrap_or_default()
+                        d.slskd_state.as_ref().map(|s| format!(" ({s})")).unwrap_or_default(),
+                        d.progress
                     )))
-                    .child(div().w(px(50.)).child(format!("{:.0}%", d.progress)))
-                    .child(
-                        div()
-                            .w(px(260.))
-                            .text_xs()
-                            .text_color(theme.danger)
-                            .child(d.error.clone().unwrap_or_default()),
-                    )
+                    .when_some(d.error.clone(), |col, e| {
+                        col.child(div().text_xs().text_color(theme.danger).child(e))
+                    })
             }))
         });
 
@@ -748,11 +923,12 @@ impl Render for TrackPage {
                         .child(
                             div()
                                 .flex_1()
+                                .min_w_0()
                                 .text_sm()
                                 .text_color(theme.muted_foreground)
                                 .child("Not analyzed yet. The worker analyzes library files in the background."),
                         )
-                        .child(analyze),
+                        .child(div().flex_none().child(analyze)),
                 );
             };
             let key = a.key.as_deref().and_then(Key::parse);
@@ -804,8 +980,8 @@ impl Render for TrackPage {
                 .child(
                     h_flex()
                         .gap_3()
-                        .child(div().flex_1().text_sm().child(facts.join(" · ")))
-                        .child(analyze),
+                        .child(div().flex_1().min_w_0().text_sm().child(facts.join(" · ")))
+                        .child(div().flex_none().child(analyze)),
                 )
                 .child(waveform(&wave, &cues, duration, 90.0, cx))
                 .children(cue_rows)
@@ -817,28 +993,82 @@ impl Render for TrackPage {
                 )
         });
 
-        let tags = self.tags.clone().map(|state| self.tags_panel(id, &state, cx));
+        let notice = self.quality_notice(&detail, cx);
+        let has_file = t.local_path.is_some();
+        let busy = !has_file || t.upgrading() || t.status == TrackStatus::NeedsReview;
 
-        v_flex()
-            .gap_3()
-            .pb_6()
-            .child(top)
-            .when_some(analysis, |col, a| col.child(heading("Analysis")).child(a))
-            .when_some(tags, |col, t| col.child(heading("Tags")).child(t))
-            .when_some(file, |col, file| col.child(heading("File")).child(file))
-            .children(site_info)
-            .child(edit)
-            .child(heading(format!("Candidates ({})", detail.good.len())))
-            .child(good)
-            .when(!detail.failed.is_empty(), |col| {
-                col.child(heading(format!("Failed ({})", detail.failed.len())))
+        let mut col = v_flex().gap_3().pb_6().child(top).children(notice);
+        if let Some(a) = analysis {
+            col = col.child(a);
+        }
+
+        // ---- the rest folds away; open by default only when it needs you
+        // open by itself only when something could fill an empty tag, or names could be tidier
+        let offers = self.tags.as_ref().is_some_and(|state| {
+            state.writable
+                && (state.clean.is_some()
+                    || state
+                        .found
+                        .iter()
+                        .any(|f| !state.current.iter().any(|(field, _)| *field == f.field)))
+        });
+        if let Some(state) = self.tags.clone() {
+            let (header, open) = self.section("tags", "Tags".into(), offers, cx);
+            col = col.child(header);
+            if open {
+                col = col.child(self.tags_panel(id, &state, cx));
+            }
+        }
+        if let Some(file) = file {
+            let (header, open) = self.section("file", "File".into(), false, cx);
+            col = col.child(header).when(open, |c| c.child(file));
+        }
+        let (header, open) = self.section(
+            "from",
+            format!("Where it's from ({})", detail.items.len()),
+            !has_file,
+            cx,
+        );
+        col = col
+            .child(header)
+            .when(open, |c| c.child(panel(cx).children(sources)).children(site_info));
+        let found = detail.good.len() + detail.failed.len();
+        let (header, open) = self.section(
+            "search",
+            format!(
+                "Search and downloads ({found} files, {} downloads)",
+                detail.downloads.len()
+            ),
+            busy,
+            cx,
+        );
+        col = col.child(header);
+        if open {
+            col = col
+                .child(edit)
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(format!("Files found ({})", detail.good.len())),
+                )
+                .child(good)
+                .when(!detail.failed.is_empty(), |c| {
+                    c.child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("Tried and failed ({})", detail.failed.len())),
+                    )
                     .child(self.candidate_table(&detail.failed, Kind::Failed, cx))
-            })
-            .children(misses)
-            .when_some(downloads, |col, downloads| {
-                col.child(heading("Downloads")).child(downloads)
-            })
-            .into_any_element()
+                })
+                .children(misses)
+                .when_some(downloads, |c, downloads| {
+                    c.child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Downloads"))
+                        .child(downloads)
+                });
+        }
+        col.into_any_element()
     }
 }
 
@@ -928,13 +1158,20 @@ impl TrackPage {
                     .items_start()
                     .child(
                         div()
-                            .w(px(120.))
+                            .w(px(96.))
+                            .flex_none()
                             .text_sm()
                             .text_color(theme.muted_foreground)
                             .child(field.label()),
                     )
-                    .child(div().w(px(260.)).text_sm().child(current.unwrap_or_else(|| "—".into())))
-                    .child(offers),
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .child(div().text_sm().child(current.unwrap_or_else(|| "—".into())))
+                            .child(offers),
+                    ),
             )
         });
 
@@ -954,7 +1191,8 @@ impl TrackPage {
                 .items_start()
                 .child(
                     div()
-                        .w(px(120.))
+                        .w(px(96.))
+                        .flex_none()
                         .text_sm()
                         .text_color(theme.muted_foreground)
                         .child("Tidier names"),
@@ -983,13 +1221,10 @@ impl TrackPage {
         panel(cx)
             .child(header)
             .child(
-                h_flex()
-                    .gap_3()
+                div()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(div().w(px(120.)).child("Tag"))
-                    .child(div().w(px(260.)).child("In the file"))
-                    .child(div().child("Found")),
+                    .child("Each tag as it is in the file, then what was found for it (Use writes it)."),
             )
             .children(rows)
             .children(tidy)

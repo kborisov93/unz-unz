@@ -19,22 +19,42 @@ use unz_core::store::TrackRow;
 use crate::data::{AppData, ago, quality_chip, status_chip};
 use crate::player::{OpenTrack, PlayerBar};
 
+/// Which tracks the table shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Filter {
+    All,
+    Status(TrackStatus),
+    /// Sounds bad, or looking for a better version.
+    LowQuality,
+}
+
+impl Filter {
+    fn matches(self, row: &TrackRow) -> bool {
+        match self {
+            Filter::All => true,
+            Filter::Status(s) => row.track.status == s,
+            Filter::LowQuality => row.track.quality_grade.as_deref() == Some("audible") || row.track.upgrading(),
+        }
+    }
+}
+
 /// The filter buttons above the table, in this order.
-const FILTERS: &[(Option<TrackStatus>, &str)] = &[
-    (None, "All"),
-    (Some(TrackStatus::NeedsReview), "Needs review"),
-    (Some(TrackStatus::NotFound), "Not found"),
-    (Some(TrackStatus::Imported), "Imported"),
-    (Some(TrackStatus::InLibrary), "In library"),
-    (Some(TrackStatus::Failed), "Failed"),
-    (Some(TrackStatus::Ignored), "Ignored"),
+const FILTERS: &[(Filter, &str)] = &[
+    (Filter::All, "All"),
+    (Filter::Status(TrackStatus::NeedsReview), "Needs review"),
+    (Filter::Status(TrackStatus::NotFound), "Not found"),
+    (Filter::Status(TrackStatus::Imported), "Imported"),
+    (Filter::Status(TrackStatus::InLibrary), "In library"),
+    (Filter::LowQuality, "Low quality"),
+    (Filter::Status(TrackStatus::Failed), "Failed"),
+    (Filter::Status(TrackStatus::Ignored), "Ignored"),
 ];
 
 pub struct TracksView {
     data: Entity<AppData>,
     search: Entity<InputState>,
     table: Entity<TableState<TracksTable>>,
-    filter: Option<TrackStatus>,
+    filter: Filter,
     // Subscriptions end when dropped, so the view keeps them for its lifetime.
     _subscriptions: Vec<Subscription>,
 }
@@ -44,7 +64,8 @@ impl EventEmitter<OpenTrack> for TracksView {}
 impl TracksView {
     pub fn new(data: Entity<AppData>, player: Entity<PlayerBar>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search artist, title, mix or source"));
-        let delegate = TracksTable::new(data.clone(), player, cx.weak_entity());
+        let mut delegate = TracksTable::new(data.clone(), player, cx.weak_entity());
+        delegate.load_widths(&data.read(cx).settings().ui.track_columns);
         let table = cx.new(|cx| TableState::new(delegate, window, cx).col_movable(false));
         let subscriptions = vec![
             cx.subscribe_in(&search, window, |this, _, event, _, cx| {
@@ -54,8 +75,16 @@ impl TracksView {
             }),
             // new data from the database: hand it to the table
             cx.observe(&data, |this, _, cx| this.apply(cx)),
-            // a click on a row opens the track
-            cx.subscribe(&table, |_, table, event: &TableEvent, cx| {
+            // a click on a row opens the track; widened columns are remembered
+            cx.subscribe(&table, |this, table, event: &TableEvent, cx| {
+                if let TableEvent::ColumnWidthsChanged(widths) = event {
+                    let widths = widths.clone();
+                    let saved = table.update(cx, |t, _| t.delegate_mut().set_widths(&widths));
+                    this.data.update(cx, |d, cx| {
+                        d.change(cx, move |c| unz_core::config::save(c, "ui.track_columns", saved))
+                    });
+                    return;
+                }
                 let (TableEvent::SelectRow(row) | TableEvent::DoubleClickedRow(row)) = *event else {
                     return;
                 };
@@ -71,15 +100,15 @@ impl TracksView {
             data,
             search,
             table,
-            filter: None,
+            filter: Filter::All,
             _subscriptions: subscriptions,
         };
         view.apply(cx);
         view
     }
 
-    /// Shows only tracks with this status (`None`: all of them).
-    pub fn set_filter(&mut self, filter: Option<TrackStatus>, cx: &mut Context<Self>) {
+    /// Shows only these tracks.
+    pub fn set_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
         self.filter = filter;
         self.apply(cx);
     }
@@ -101,20 +130,49 @@ impl Render for TracksView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shown = self.table.read(cx).delegate().visible.len();
         let searching = !self.search.read(cx).value().is_empty();
-        let filters = FILTERS.iter().map(|&(status, label)| {
-            let count = match status {
-                Some(s) => self.data.read(cx).snapshot().count(s),
-                None => self.data.read(cx).snapshot().tracks.len() as i64,
-            };
-            let button = Button::new(SharedString::from(format!("filter-{label}")))
-                .label(format!("{label} {count}"))
+        let snapshot = self.data.read(cx).snapshot();
+        let low = snapshot.tracks.iter().filter(|r| Filter::LowQuality.matches(r)).count();
+        let flagged: Vec<i64> = snapshot
+            .tracks
+            .iter()
+            .filter(|r| r.track.flagged())
+            .map(|r| r.track.id)
+            .collect();
+        let filters = FILTERS
+            .iter()
+            .filter(|(f, _)| *f != Filter::LowQuality || low > 0)
+            .map(|&(filter, label)| {
+                let count = match filter {
+                    Filter::Status(s) => self.data.read(cx).snapshot().count(s),
+                    Filter::All => self.data.read(cx).snapshot().tracks.len() as i64,
+                    Filter::LowQuality => low as i64,
+                };
+                let button = Button::new(SharedString::from(format!("filter-{label}")))
+                    .label(format!("{label} {count}"))
+                    .small()
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_filter(filter, cx)));
+                if self.filter == filter {
+                    button.primary()
+                } else {
+                    button.ghost()
+                }
+            });
+        let filters: Vec<Button> = filters.collect();
+        let look_again = (self.filter == Filter::LowQuality && !flagged.is_empty()).then(|| {
+            Button::new("look-again-all")
+                .icon(IconName::RefreshCw)
+                .label(format!("Look again for all {}", flagged.len()))
                 .small()
-                .on_click(cx.listener(move |this, _, _, cx| this.set_filter(status, cx)));
-            if self.filter == status {
-                button.primary()
-            } else {
-                button.ghost()
-            }
+                .tooltip("Search Soulseek again for better versions of every low-quality track")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let ids = flagged.clone();
+                    this.data.update(cx, |d, cx| {
+                        d.run(cx, move |db, _| {
+                            let n = unz_core::actions::look_for_better(&db.connect()?, &ids)?;
+                            Ok(Some(format!("Looking for better versions of {n} tracks.")))
+                        })
+                    });
+                }))
         });
         v_flex()
             .size_full()
@@ -131,6 +189,7 @@ impl Render for TracksView {
                         ),
                     )
                     .children(filters)
+                    .children(look_again)
                     // only worth saying while searching; the filter buttons already show their counts
                     .when(searching, |row| {
                         row.child(
@@ -153,7 +212,7 @@ pub struct TracksTable {
     visible: Vec<usize>,
     columns: Vec<Column>,
     query: String,
-    filter: Option<TrackStatus>,
+    filter: Filter,
     sort: Option<(SharedString, ColumnSort)>,
     /// For the play button and the right-click menu.
     data: Entity<AppData>,
@@ -182,13 +241,13 @@ impl TracksTable {
                 Column::new("bpm", "BPM").width(64.).sortable(),
                 Column::new("key", "Key").width(54.).sortable(),
                 Column::new("status", "Status").width(110.).sortable(),
-                Column::new("quality", "File").width(140.).sortable(),
+                Column::new("quality", "File").width(200.).sortable(),
                 Column::new("sources", "From").width(130.),
                 Column::new("added", "Added").width(96.).sortable().descending(),
                 Column::new("note", "Note").width(200.),
             ],
             query: String::new(),
-            filter: None,
+            filter: Filter::All,
             sort: None,
             data,
             player,
@@ -196,7 +255,30 @@ impl TracksTable {
         }
     }
 
-    fn set_rows(&mut self, rows: Arc<Vec<TrackRow>>, query: String, filter: Option<TrackStatus>) {
+    /// Widths saved from an earlier session.
+    fn load_widths(&mut self, saved: &std::collections::BTreeMap<String, f32>) {
+        for column in &mut self.columns {
+            if let Some(&w) = saved.get(column.key.as_ref()) {
+                column.width = px(w.clamp(30.0, 1200.0));
+            }
+        }
+    }
+
+    /// Keeps widths the user dragged, so the next refresh doesn't snap them back;
+    /// returns them for saving.
+    fn set_widths(&mut self, widths: &[Pixels]) -> serde_json::Value {
+        for (column, w) in self.columns.iter_mut().zip(widths) {
+            column.width = *w;
+        }
+        let map: serde_json::Map<String, serde_json::Value> = self
+            .columns
+            .iter()
+            .map(|c| (c.key.to_string(), f32::from(c.width).round().into()))
+            .collect();
+        map.into()
+    }
+
+    fn set_rows(&mut self, rows: Arc<Vec<TrackRow>>, query: String, filter: Filter) {
         self.rows = rows;
         self.query = query;
         self.filter = filter;
@@ -204,7 +286,7 @@ impl TracksTable {
     }
 
     fn matches(&self, row: &TrackRow) -> bool {
-        if self.filter.is_some_and(|f| f != row.track.status) {
+        if !self.filter.matches(row) {
             return false;
         }
         if self.query.is_empty() {
@@ -321,7 +403,7 @@ impl TableDelegate for TracksTable {
             },
             "note" => {
                 let mut note = t.error.clone().unwrap_or_default();
-                if matches!(row.file.quality.as_deref(), Some("fake" | "suspect"))
+                if t.quality_grade.as_deref().is_some_and(|g| g != "good")
                     && let Some(q) = &row.file.quality_note
                 {
                     note = q.clone();
@@ -364,7 +446,7 @@ impl TableDelegate for TracksTable {
                 .gap_1()
                 .text_color(muted)
                 .child(t.quality())
-                .children(quality_chip(row.file.quality.as_deref(), cx))
+                .children(quality_chip(t, cx))
                 .into_any_element(),
             "sources" => div()
                 .text_color(muted)

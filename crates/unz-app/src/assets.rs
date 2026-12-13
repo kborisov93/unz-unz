@@ -34,7 +34,22 @@ gpui_kit::assets::icon_assets!(
         LayoutDashboard,
         Inbox,
         Save,
-        KeyRound
+        KeyRound,
+        CirclePause,
+        Maximize2,
+        Minimize2,
+        TriangleAlert,
+        Check,
+        Tag,
+        ChevronUp,
+        Disc3,
+        List,
+        AudioWaveform,
+        Sparkles,
+        ThumbsUp,
+        ThumbsDown,
+        CircleCheck,
+        Image
     ]
 );
 
