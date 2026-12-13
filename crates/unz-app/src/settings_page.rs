@@ -444,7 +444,29 @@ impl Render for SettingsPage {
                 "A Discogs token adds genres and styles (discogs.com → Settings → Developers → Generate token):",
                 cx,
             ))
-            .child(Input::new(&self.discogs_token));
+            .child(Input::new(&self.discogs_token))
+            .child(div().h(px(8.)))
+            .child(hint(
+                "Sound: a model (Discogs-EffNet by the Music Technology Group, Barcelona; about 18 MB, \
+                 downloaded once, free for personal use) listens to each track for its style, vocals, and \
+                 what it sounds like, so your own tags (hypnotic, driving, broken beat…) can be suggested \
+                 for tracks that sound alike.",
+                cx,
+            ))
+            .child(check(
+                "sound-enabled",
+                "Let the model listen to the library",
+                form.sound_enabled,
+                |f, v| f.sound_enabled = v,
+                cx,
+            ))
+            .child(check(
+                "sound-genre",
+                "The style it hears replaces the genre in downloaded files (e.g. \"Dub Techno\")",
+                form.sound_write_genre,
+                |f, v| f.sound_write_genre = v,
+                cx,
+            ));
 
         // ---- Bandcamp
         let bandcamp = panel("Bandcamp", cx)

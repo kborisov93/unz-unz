@@ -58,6 +58,8 @@ pub struct ExportTrack {
     pub size: u64,
     pub cues: Vec<Cue>,
     pub waveform: Option<Waveform>,
+    /// Sound tags ("Hypnotic", "Vocal"), written into the comment as #hashtags.
+    pub sound_tags: Vec<String>,
     /// "2026-12-13"
     pub date_added: String,
 }
@@ -178,11 +180,37 @@ fn export_track(conn: &Connection, track: &crate::models::Track, path: &Path) ->
             .as_ref()
             .and_then(|a| a.waveform.as_deref())
             .and_then(Waveform::from_bytes),
+        sound_tags: sound_tags(conn, track.id, path),
         date_added: track
             .imported_at
             .map(|t| t.format("%Y-%m-%d").to_string())
             .unwrap_or_else(|| crate::db::now().format("%Y-%m-%d").to_string()),
     })
+}
+
+/// The track's sound tags that apply, and "Vocal" when the model heard singing.
+fn sound_tags(conn: &Connection, track_id: i64, path: &Path) -> Vec<String> {
+    let mut tags: Vec<String> = crate::sound::tags::of_track(conn, track_id)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|t| t.applies())
+        .map(|t| t.tag)
+        .collect();
+    let heard = crate::sound::stored(conn, &path.to_string_lossy()).ok().flatten();
+    if heard.is_some_and(|h| h.vocal()) {
+        tags.push("Vocal".into());
+    }
+    tags
+}
+
+/// The comment players show and search: "Energy 7 #hypnotic #peak-time".
+pub fn comment(t: &ExportTrack) -> String {
+    let energy = t.energy.map(|e| format!("Energy {e}"));
+    let tags = t
+        .sound_tags
+        .iter()
+        .map(|tag| format!("#{}", tag.trim().to_lowercase().replace(char::is_whitespace, "-")));
+    energy.into_iter().chain(tags).collect::<Vec<_>>().join(" ")
 }
 
 /// The tracks and playlists to export. `sources` empty: every track that has
@@ -308,6 +336,7 @@ pub(crate) mod tests {
                 },
             ],
             waveform: None,
+            sound_tags: vec!["Peak Time".into()],
             date_added: "2026-12-13".into(),
         }
     }

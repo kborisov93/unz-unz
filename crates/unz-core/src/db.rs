@@ -93,6 +93,11 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("file_analysis", "steep", "BOOLEAN"),
     // when the track's picture was made (see `artwork`)
     ("tracks", "art_at", "VARCHAR"),
+    // what the sound model heard (see `sound`)
+    ("file_analysis", "sound_version", "INTEGER"),
+    ("file_analysis", "styles", "TEXT"),
+    ("file_analysis", "voice", "FLOAT"),
+    ("file_analysis", "embedding", "BLOB"),
 ];
 
 fn add_missing_columns(conn: &Connection) -> Result<()> {
@@ -281,6 +286,23 @@ CREATE TABLE IF NOT EXISTS lookup_cache (
     result TEXT,
     PRIMARY KEY (track_id, service)
 );
+CREATE TABLE IF NOT EXISTS sound_tags (
+    name VARCHAR NOT NULL,
+    created_at DATETIME NOT NULL,
+    weights BLOB,
+    threshold FLOAT,
+    trained_at DATETIME,
+    PRIMARY KEY (name)
+);
+CREATE TABLE IF NOT EXISTS track_sound_tags (
+    track_id INTEGER NOT NULL,
+    tag VARCHAR NOT NULL,
+    origin VARCHAR NOT NULL,
+    score FLOAT,
+    updated_at DATETIME NOT NULL,
+    PRIMARY KEY (track_id, tag)
+);
+CREATE INDEX IF NOT EXISTS ix_track_sound_tags_tag ON track_sound_tags (tag);
 CREATE TABLE IF NOT EXISTS app_settings (
     "key" VARCHAR NOT NULL,
     value TEXT NOT NULL,

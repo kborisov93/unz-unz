@@ -31,6 +31,7 @@ pub struct Settings {
     pub quality: QualitySettings,
     pub analysis: AnalysisSettings,
     pub tagging: TaggingSettings,
+    pub sound: SoundSettings,
     pub usb: UsbSettings,
     pub ui: UiSettings,
 }
@@ -51,6 +52,7 @@ impl Default for Settings {
             quality: QualitySettings::default(),
             analysis: AnalysisSettings::default(),
             tagging: TaggingSettings::default(),
+            sound: SoundSettings::default(),
             usb: UsbSettings::default(),
             ui: UiSettings::default(),
         }
@@ -347,6 +349,25 @@ impl Default for TaggingSettings {
 }
 
 /// The Rekordbox USB export.
+/// The sound model: styles, vocals and the user's own sound tags (see `sound`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SoundSettings {
+    /// Let the model hear the library (downloads it first, about 18 MB).
+    pub enabled: bool,
+    /// The style it hears replaces the genre in downloaded files.
+    pub write_genre: bool,
+}
+
+impl Default for SoundSettings {
+    fn default() -> Self {
+        SoundSettings {
+            enabled: true,
+            write_genre: true,
+        }
+    }
+}
+
 /// How the app looks: kept across restarts.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -421,6 +442,8 @@ pub const EDITABLE: &[&str] = &[
     "ui.track_columns",
     "ui.track_view",
     "ui.player_view",
+    "sound.enabled",
+    "sound.write_genre",
 ];
 
 /// Variables of a Docker slskd setup that mean the same as one of our settings.

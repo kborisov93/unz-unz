@@ -10,7 +10,7 @@ use std::sync::Arc;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::table::{Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableState};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -88,6 +88,8 @@ pub struct TracksView {
     search: Entity<InputState>,
     table: Entity<TableState<TracksTable>>,
     filter: Filter,
+    /// Only tracks with this sound tag ("Vocal" too).
+    tag: Option<String>,
     view: ListView,
     /// Small waveforms, by track, with the file they were read from (`None`:
     /// not analyzed). Read in the background once the Waveforms view is on.
@@ -142,6 +144,7 @@ impl TracksView {
             search,
             table,
             filter: Filter::All,
+            tag: None,
             view,
             thumbs: HashMap::new(),
             reading_thumbs: false,
@@ -152,6 +155,11 @@ impl TracksView {
     }
 
     /// Shows only these tracks.
+    pub fn set_tag(&mut self, tag: Option<String>, cx: &mut Context<Self>) {
+        self.tag = tag;
+        self.apply(cx);
+    }
+
     pub fn set_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
         self.filter = filter;
         self.apply(cx);
@@ -236,8 +244,9 @@ impl TracksView {
         let rows = self.data.read(cx).snapshot().tracks.clone(); // clones the Arc, not the list
         let query = fold(&self.search.read(cx).value());
         let filter = self.filter;
+        let tag = self.tag.clone();
         self.table.update(cx, |table, cx| {
-            table.delegate_mut().set_rows(rows, query, filter);
+            table.delegate_mut().set_rows(rows, query, filter, tag);
             table.refresh(cx);
             cx.notify();
         });
@@ -293,6 +302,43 @@ impl Render for TracksView {
                     });
                 }))
         });
+        // the tag filter: every tag on some track, with how many
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        for row in snapshot.tracks.iter() {
+            if row.file.sound.vocal() {
+                *counts.entry("Vocal".into()).or_default() += 1;
+            }
+            for tag in &row.tags {
+                *counts.entry(tag.clone()).or_default() += 1;
+            }
+        }
+        let tag_menu = (!counts.is_empty() || self.tag.is_some()).then(|| {
+            let me = cx.entity().downgrade();
+            let label = match &self.tag {
+                Some(tag) => format!("Tag: {tag}"),
+                None => "Any tag".into(),
+            };
+            let chosen = self.tag.is_some();
+            let button = Button::new("tag-filter")
+                .icon(IconName::Tag)
+                .label(label)
+                .small()
+                .when(chosen, |b| b.primary())
+                .when(!chosen, |b| b.ghost());
+            button.dropdown_menu(move |menu, _, _| {
+                let any = me.clone();
+                let mut menu = menu.item(PopupMenuItem::new("Any tag").on_click(move |_, _, cx| {
+                    any.update(cx, |v, cx| v.set_tag(None, cx)).ok();
+                }));
+                for (tag, n) in &counts {
+                    let (me, tag) = (me.clone(), tag.clone());
+                    menu = menu.item(PopupMenuItem::new(format!("{tag}  ({n})")).on_click(move |_, _, cx| {
+                        me.update(cx, |v, cx| v.set_tag(Some(tag.clone()), cx)).ok();
+                    }));
+                }
+                menu
+            })
+        });
         let current = self.view;
         let view_button = |view: ListView, icon: IconName, tip: &'static str| {
             let button = Button::new(SharedString::from(format!("view-{}", view.name())))
@@ -323,6 +369,7 @@ impl Render for TracksView {
                     .children(filters)
                     .children(look_again)
                     .child(div().flex_1())
+                    .children(tag_menu)
                     .child(
                         h_flex()
                             .gap_1()
@@ -362,6 +409,7 @@ pub struct TracksTable {
     columns: Vec<Column>,
     query: String,
     filter: Filter,
+    tag: Option<String>,
     sort: Option<(SharedString, ColumnSort)>,
     /// For the play button and the right-click menu.
     data: Entity<AppData>,
@@ -390,6 +438,7 @@ impl TracksTable {
             columns: columns(ListView::List),
             query: String::new(),
             filter: Filter::All,
+            tag: None,
             sort: None,
             data,
             player,
@@ -424,15 +473,21 @@ impl TracksTable {
         map.into()
     }
 
-    fn set_rows(&mut self, rows: Arc<Vec<TrackRow>>, query: String, filter: Filter) {
+    fn set_rows(&mut self, rows: Arc<Vec<TrackRow>>, query: String, filter: Filter, tag: Option<String>) {
         self.rows = rows;
         self.query = query;
         self.filter = filter;
+        self.tag = tag;
         self.update_visible();
     }
 
     fn matches(&self, row: &TrackRow) -> bool {
         if !self.filter.matches(row) {
+            return false;
+        }
+        if let Some(tag) = &self.tag
+            && !has_tag(row, tag)
+        {
             return false;
         }
         if self.query.is_empty() {
@@ -442,6 +497,9 @@ impl TracksTable {
         let haystack = [t.artist.as_str(), t.title.as_str(), t.mix.as_deref().unwrap_or("")]
             .into_iter()
             .chain(row.sources.iter().map(String::as_str))
+            .chain(row.tags.iter().map(String::as_str))
+            .chain(row.file.sound.style())
+            .chain(row.file.sound.vocal().then_some("vocal"))
             .map(fold)
             .collect::<Vec<_>>()
             .join(" ");
@@ -469,6 +527,26 @@ impl TracksTable {
     }
 }
 
+/// Has the track this sound tag? "Vocal" is the model's, the rest the user's.
+fn has_tag(row: &TrackRow, tag: &str) -> bool {
+    if tag == "Vocal" {
+        return row.file.sound.vocal();
+    }
+    row.tags.iter().any(|t| t == tag)
+}
+
+/// A small rounded label for a sound tag.
+pub fn tag_chip(tag: &str, cx: &App) -> Div {
+    div()
+        .flex_none()
+        .px_1p5()
+        .rounded(px(4.))
+        .text_xs()
+        .bg(cx.theme().accent)
+        .text_color(cx.theme().accent_foreground)
+        .child(tag.to_string())
+}
+
 /// The table's columns in a view, at their first widths.
 fn columns(view: ListView) -> Vec<Column> {
     let waveforms = view == ListView::Waveforms;
@@ -486,6 +564,8 @@ fn columns(view: ListView) -> Vec<Column> {
     columns.extend([
         Column::new("bpm", "BPM").width(64.).sortable(),
         Column::new("key", "Key").width(54.).sortable(),
+        Column::new("style", "Style").width(130.).sortable(),
+        Column::new("tags", "Tags").width(170.),
         Column::new("status", "Status").width(110.).sortable(),
         Column::new("quality", "File").width(200.).sortable(),
         Column::new("sources", "From").width(130.),
@@ -508,6 +588,7 @@ fn compare(ra: &TrackRow, rb: &TrackRow, key: &str) -> Ordering {
     match key {
         "bpm" => return ra.file.bpm.unwrap_or(0.0).total_cmp(&rb.file.bpm.unwrap_or(0.0)),
         "key" => return camelot(ra).cmp(&camelot(rb)),
+        "style" => return ra.file.sound.style().cmp(&rb.file.sound.style()),
         _ => {}
     }
     let (a, b) = (&ra.track, &rb.track);
@@ -629,6 +710,24 @@ impl TableDelegate for TracksTable {
                     )
                     .into_any_element()
             }
+            "style" => div()
+                .text_color(muted)
+                .truncate()
+                .child(row.file.sound.style().unwrap_or_default().to_string())
+                .into_any_element(),
+            "tags" => h_flex()
+                .gap_1()
+                .overflow_hidden()
+                .children(
+                    row.file
+                        .sound
+                        .vocal()
+                        .then_some("Vocal")
+                        .into_iter()
+                        .chain(row.tags.iter().map(String::as_str))
+                        .map(|tag| tag_chip(tag, cx)),
+                )
+                .into_any_element(),
             "quality" => h_flex()
                 .gap_1()
                 .text_color(muted)

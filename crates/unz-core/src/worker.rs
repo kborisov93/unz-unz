@@ -234,6 +234,13 @@ fn run(
                     crate::pipeline::grade_file(pipe.conn(), &settings, &path, report)?;
                 }
             }
+            // one file a tick for the sound model, once the analysis is through
+            else if settings.sound.enabled
+                && let Some(path) = crate::sound::next_unheard(pipe.conn())?
+                && let Err(e) = crate::sound::process(pipe.conn(), &settings, &path)
+            {
+                log::warn!("sound model on {}: {e:#}", path.display());
+            }
             // one track picture per tick
             if let Some(track_id) = crate::artwork::next_without_art(pipe.conn())?
                 && let Err(e) = crate::artwork::fill(pipe.conn(), &settings, &web, track_id)

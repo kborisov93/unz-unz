@@ -297,7 +297,7 @@ fn device_library(dir: &Path, placed: &[Placed], export: &Export, date: &str) ->
         c.release_year = t.year.unwrap_or(0);
         c.bit_depth = t.bit_depth.unwrap_or(0) as i32;
         c.file_type = file_type(&t.codec);
-        c.comment = t.energy.map(|e| format!("Energy {e}")).unwrap_or_default();
+        c.comment = super::comment(t);
         c.date_added = t.date_added.clone();
         c.analysis_date = date.to_string();
         c.analysis_path = p.analysis_path.clone();
@@ -409,7 +409,7 @@ fn one_library(file: &Path, placed: &[Placed], export: &Export) -> Result<()> {
         c.bit_depth = t.bit_depth.map(|b| b as i32);
         c.sampling_rate = t.sample_rate;
         c.isrc = valid_isrc(&t.isrc);
-        c.dj_comment = t.energy.map(|e| format!("Energy {e}"));
+        c.dj_comment = Some(super::comment(t)).filter(|c| !c.is_empty());
         c.analysis_data_file_path = Some(p.analysis_path.clone());
         content_ids.push(lib.insert_content(c)?.id);
     }

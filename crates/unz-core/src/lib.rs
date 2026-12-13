@@ -23,6 +23,7 @@ pub mod quality;
 pub mod rekordbox;
 pub mod slskd;
 pub mod slskd_manager;
+pub mod sound;
 pub mod sources;
 pub mod store;
 pub mod sync;

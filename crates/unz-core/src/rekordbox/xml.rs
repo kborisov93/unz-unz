@@ -93,7 +93,7 @@ pub fn render(export: &Export) -> Result<Vec<u8>> {
     )))?;
     for (i, t) in export.tracks.iter().enumerate() {
         let opt = |v: &Option<String>| v.clone().unwrap_or_default();
-        let comment = t.energy.map(|e| format!("Energy {e}")).unwrap_or_default();
+        let comment = super::comment(t);
         let attributes = vec![
             ("TrackID", (i + 1).to_string()),
             ("Name", t.title.clone()),

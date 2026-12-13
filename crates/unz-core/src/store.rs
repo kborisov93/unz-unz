@@ -16,6 +16,8 @@ pub struct TrackRow {
     pub sources: Vec<String>,
     /// What the checks and the analysis found in the imported file.
     pub file: FileFacts,
+    /// The user's sound tags that apply (not suggestions).
+    pub tags: Vec<String>,
 }
 
 /// From `file_analysis`, for the file at the track's `local_path`.
@@ -29,6 +31,8 @@ pub struct FileFacts {
     pub key: Option<String>,
     /// 1 to 10.
     pub energy: Option<i64>,
+    /// What the sound model heard (empty until it has).
+    pub sound: crate::sound::Sound,
 }
 
 /// Everything stored about one file in `file_analysis`.
@@ -89,6 +93,10 @@ impl FileFacts {
             bpm: row.get("fa_bpm")?,
             key: row.get("fa_key")?,
             energy: row.get("fa_energy")?,
+            sound: crate::sound::parse(
+                row.get::<_, Option<String>>("fa_styles")?.as_deref(),
+                row.get("fa_voice")?,
+            ),
         })
     }
 }
@@ -169,9 +177,12 @@ pub fn tracks(conn: &Connection) -> Result<Vec<TrackRow>> {
              SELECT group_concat(coalesce(s.name, s.url), char(31))
              FROM source_items i JOIN sources s ON s.id = i.source_id
              WHERE i.track_id = t.id AND i.removed_at IS NULL
-         ) AS source_names,
+         ) AS source_names, (
+             SELECT group_concat(g.tag, char(31)) FROM track_sound_tags g
+             WHERE g.track_id = t.id AND g.origin IN ('user', 'genre')
+         ) AS sound_tags,
          a.quality AS fa_quality, a.quality_note AS fa_quality_note, a.bpm AS fa_bpm, a.key AS fa_key,
-         a.energy AS fa_energy
+         a.energy AS fa_energy, a.styles AS fa_styles, a.voice AS fa_voice
          FROM tracks t LEFT JOIN file_analysis a ON a.path IN (t.local_path, ?1 || t.local_path)
          ORDER BY t.created_at DESC, t.id DESC",
     )?;
@@ -182,6 +193,7 @@ pub fn tracks(conn: &Connection) -> Result<Vec<TrackRow>> {
         .unwrap_or_default();
     let rows = stmt.query_map([cwd], |row| {
         let names: Option<String> = row.get("source_names")?;
+        let tags: Option<String> = row.get("sound_tags")?;
         Ok(TrackRow {
             track: track_from_row(row)?,
             // char(31), the "unit separator", can't appear in a name, unlike a comma
@@ -189,6 +201,9 @@ pub fn tracks(conn: &Connection) -> Result<Vec<TrackRow>> {
                 .map(|n| n.split('\u{1f}').map(String::from).collect())
                 .unwrap_or_default(),
             file: FileFacts::from_row(row)?,
+            tags: tags
+                .map(|n| n.split('\u{1f}').map(String::from).collect())
+                .unwrap_or_default(),
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)

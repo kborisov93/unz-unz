@@ -92,6 +92,12 @@ sync_interval_min = 360 # re-read sources every 6 hours
 # a personal Discogs token adds genres and styles
 # discogs_token = ""
 
+[sound]
+# a model listens to each library file for its style, vocals and sound (about 18 MB, downloaded once)
+# enabled = true
+# the style it hears replaces the genre in downloaded files
+# write_genre = true
+
 [usb]
 # the USB stick (its top folder) last exported to
 # target = "/media/you/STICK"

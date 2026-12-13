@@ -80,6 +80,7 @@ impl Workspace {
             cx.subscribe(&overview, |this, _, e: &OpenTrack, cx| this.open_track(e.0, cx)),
             cx.subscribe(&tracks, |this, _, e: &OpenTrack, cx| this.open_track(e.0, cx)),
             cx.subscribe(&player, |this, _, e: &OpenTrack, cx| this.open_track(e.0, cx)),
+            cx.subscribe(&track, |this, _, e: &OpenTrack, cx| this.open_track(e.0, cx)),
             cx.subscribe(&overview, |this, _, _: &OpenSettings, cx| this.open(Page::Settings, cx)),
             cx.subscribe(&track, |this, _, _: &GoBack, cx| {
                 if this.docked && matches!(this.page, Page::Tracks | Page::Review) {

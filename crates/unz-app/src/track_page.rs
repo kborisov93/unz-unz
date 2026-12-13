@@ -6,19 +6,20 @@ use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::Value;
 use unz_core::actions::{self, CandidateRow, TrackDetail};
 use unz_core::analysis::{self, key::Key};
-use unz_core::models::TrackStatus;
+use unz_core::models::{Track, TrackStatus};
 use unz_core::quality;
+use unz_core::sound::{self, Sound, tags::TrackTag};
 use unz_core::tagging::{self, Field, TagState, clean, online};
 
 use crate::data::{AppData, ago, duration, local_time, quality_chip, size, status_chip};
-use crate::player::PlayerBar;
+use crate::player::{OpenTrack, PlayerBar};
 use crate::waveform_view::{WaveData, WaveView};
 
 /// Asks the workspace to go back to the page you came from (or to close the
@@ -35,6 +36,10 @@ pub struct TrackPage {
     detail: Option<Arc<TrackDetail>>,
     /// The file's tags and what was found for them.
     tags: Option<Arc<TagState>>,
+    /// What the sound model heard, the user's sound tags, similar tracks.
+    sound: Option<Arc<SoundState>>,
+    /// Typing a new sound tag.
+    new_tag: Entity<InputState>,
     artist: Entity<InputState>,
     title: Entity<InputState>,
     mix: Entity<InputState>,
@@ -49,7 +54,18 @@ pub struct TrackPage {
     _subscriptions: Vec<Subscription>,
 }
 
+/// What the sound panel shows.
+pub struct SoundState {
+    heard: Option<Sound>,
+    tags: Vec<TrackTag>,
+    /// Every sound tag there is, to add with one click.
+    known: Vec<String>,
+    /// Tracks that sound alike: id, "artist – title", similarity.
+    like: Vec<(i64, String, f32)>,
+}
+
 impl EventEmitter<GoBack> for TrackPage {}
+impl EventEmitter<OpenTrack> for TrackPage {}
 impl EventEmitter<Expand> for TrackPage {}
 
 impl TrackPage {
@@ -61,13 +77,24 @@ impl TrackPage {
         let title = input("Title", window, cx);
         let mix = input("Mix (optional)", window, cx);
         let query = input("e.g. artist title remixer", window, cx);
+        let new_tag = input("Add a tag: hypnotic, broken beat…", window, cx);
         // the database changed (a download moved on...): read this track again
-        let subscriptions = vec![cx.observe(&data, |this, _, cx| this.reload(cx))];
+        let subscriptions = vec![
+            cx.observe(&data, |this, _, cx| this.reload(cx)),
+            cx.subscribe(&new_tag, |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    let tag = input.read(cx).value().trim().to_string();
+                    this.answer_tag(tag, true, cx);
+                }
+            }),
+        ];
         TrackPage {
             data,
             player,
             track_id: None,
             detail: None,
+            sound: None,
+            new_tag,
             tags: None,
             artist,
             title,
@@ -85,6 +112,7 @@ impl TrackPage {
         if self.track_id != Some(track_id) {
             self.detail = None;
             self.tags = None;
+            self.sound = None;
             self.show_misses = false;
             self.flipped.clear();
         }
@@ -94,6 +122,8 @@ impl TrackPage {
 
     fn reload(&mut self, cx: &mut Context<Self>) {
         let Some(track_id) = self.track_id else { return };
+        // similar tracks: only once per track (it reads every embedding)
+        let like = self.sound.as_ref().is_none_or(|s| s.like.is_empty());
         let db = self.data.read(cx).db().clone();
         let settings = self.data.read(cx).settings().clone();
         cx.spawn(async move |this, cx| {
@@ -105,15 +135,28 @@ impl TrackPage {
                         Some(d) => tagging::tag_state(&conn, &settings, &d.track)?,
                         None => None,
                     };
-                    anyhow::Ok((detail, tags))
+                    let sound = match &detail {
+                        Some(d) => Some(sound_state(&conn, &d.track, like)?),
+                        None => None,
+                    };
+                    anyhow::Ok((detail, tags, sound))
                 })
                 .await;
             this.update(cx, |page, cx| {
                 if page.track_id == Some(track_id) {
                     match result {
-                        Ok((detail, tags)) => {
+                        Ok((detail, tags, sound)) => {
                             page.detail = detail.map(Arc::new);
                             page.tags = tags.map(Arc::new);
+                            if let Some(mut sound) = sound {
+                                // similar tracks are worked out once per track
+                                if sound.like.is_empty()
+                                    && let Some(old) = &page.sound
+                                {
+                                    sound.like = old.like.clone();
+                                }
+                                page.sound = Some(Arc::new(sound));
+                            }
                         }
                         Err(e) => log::warn!("reading track {track_id}: {e:#}"),
                     }
@@ -123,6 +166,227 @@ impl TrackPage {
             .ok();
         })
         .detach();
+    }
+
+    /// Says a sound tag fits this track (or not), or adds a new one.
+    fn answer_tag(&mut self, tag: String, yes: bool, cx: &mut Context<Self>) {
+        let Some(id) = self.track_id else { return };
+        if tag.is_empty() {
+            return;
+        }
+        self.data
+            .update(cx, |d, cx| d.change(cx, move |c| sound::tags::answer(c, id, &tag, yes)));
+        cx.notify();
+    }
+
+    fn forget_tag(&mut self, tag: String, cx: &mut Context<Self>) {
+        let Some(id) = self.track_id else { return };
+        self.data
+            .update(cx, |d, cx| d.change(cx, move |c| sound::tags::forget(c, id, &tag)));
+    }
+
+    /// Style, vocals, the user's tags and suggestions, and similar tracks.
+    fn sound_panel(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let state = self.sound.clone()?;
+        let theme = cx.theme().clone();
+        let heard = state.heard.as_ref();
+        let mut panel = panel(cx).gap_3();
+
+        // what the model heard
+        match heard {
+            Some(h) if !h.styles.is_empty() => {
+                let styles = h.styles.iter().take(3).filter(|(_, v)| *v >= 0.05).map(|(name, v)| {
+                    h_flex().gap_1().child(div().text_sm().child(name.clone())).child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("{:.0}%", v * 100.0)),
+                    )
+                });
+                let voice = h.voice.map(|v| {
+                    if v >= sound::VOCAL_AT {
+                        format!("Vocal ({:.0}%)", v * 100.0)
+                    } else {
+                        format!("Instrumental (vocal {:.0}%)", v * 100.0)
+                    }
+                });
+                panel = panel.child(
+                    h_flex()
+                        .gap_4()
+                        .flex_wrap()
+                        .child(
+                            div()
+                                .w(px(64.))
+                                .text_sm()
+                                .text_color(theme.muted_foreground)
+                                .child("Sounds"),
+                        )
+                        .children(styles)
+                        .children(voice.map(|v| div().text_sm().text_color(theme.muted_foreground).child(v))),
+                );
+            }
+            _ => {
+                panel = panel.child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child("Not heard yet: the sound model listens to library files in the background."),
+                );
+            }
+        }
+
+        // the user's tags: those that apply, then suggestions to confirm
+        let applied: Vec<&TrackTag> = state.tags.iter().filter(|t| t.applies()).collect();
+        let suggested: Vec<&TrackTag> = state.tags.iter().filter(|t| t.origin == "suggested").collect();
+        let tag_row = h_flex()
+            .gap_2()
+            .flex_wrap()
+            .child(
+                div()
+                    .w(px(64.))
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child("Tags"),
+            )
+            .children(applied.iter().map(|t| {
+                let tag = t.tag.clone();
+                let from_genre = t.origin == "genre";
+                h_flex()
+                    .gap_1()
+                    .pl_2()
+                    .rounded(px(4.))
+                    .bg(theme.accent)
+                    .text_color(theme.accent_foreground)
+                    .text_sm()
+                    .child(t.tag.clone())
+                    .child(
+                        Button::new(SharedString::from(format!("forget-{}", t.tag)))
+                            .icon(IconName::X)
+                            .ghost()
+                            .xsmall()
+                            .tooltip(if from_genre {
+                                "Take it off (it came from the file's genre)"
+                            } else {
+                                "Take it off"
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| this.forget_tag(tag.clone(), cx))),
+                    )
+            }))
+            .when(applied.is_empty(), |row| {
+                row.child(div().text_sm().text_color(theme.muted_foreground).child("none yet"))
+            });
+        panel = panel.child(tag_row);
+
+        if !suggested.is_empty() {
+            panel = panel.child(
+                h_flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .w(px(64.))
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child("Maybe"),
+                    )
+                    .children(suggested.iter().map(|t| {
+                        let (yes, no) = (t.tag.clone(), t.tag.clone());
+                        h_flex()
+                            .gap_1()
+                            .pl_2()
+                            .rounded(px(4.))
+                            .border_1()
+                            .border_color(theme.border)
+                            .text_sm()
+                            .child(t.tag.clone())
+                            .child(
+                                Button::new(SharedString::from(format!("yes-{}", t.tag)))
+                                    .icon(IconName::Check)
+                                    .ghost()
+                                    .xsmall()
+                                    .tooltip("Yes, it fits")
+                                    .on_click(
+                                        cx.listener(move |this, _, _, cx| this.answer_tag(yes.clone(), true, cx)),
+                                    ),
+                            )
+                            .child(
+                                Button::new(SharedString::from(format!("no-{}", t.tag)))
+                                    .icon(IconName::X)
+                                    .ghost()
+                                    .xsmall()
+                                    .tooltip("No, it doesn't (the tag learns from this too)")
+                                    .on_click(
+                                        cx.listener(move |this, _, _, cx| this.answer_tag(no.clone(), false, cx)),
+                                    ),
+                            )
+                    })),
+            );
+        }
+
+        // add a tag: type one, or click one that exists
+        let on_track: Vec<&str> = state.tags.iter().map(|t| t.tag.as_str()).collect();
+        let quick: Vec<String> = state
+            .known
+            .iter()
+            .filter(|k| !on_track.contains(&k.as_str()))
+            .take(10)
+            .cloned()
+            .collect();
+        panel = panel.child(
+            h_flex()
+                .gap_2()
+                .flex_wrap()
+                .child(div().w(px(64.)))
+                .child(div().w(px(220.)).child(Input::new(&self.new_tag).small()))
+                .child(
+                    Button::new("add-tag")
+                        .label("Add")
+                        .small()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let tag = this.new_tag.read(cx).value().trim().to_string();
+                            this.new_tag.update(cx, |i, cx| i.set_value("", window, cx));
+                            this.answer_tag(tag, true, cx);
+                        })),
+                )
+                .children(quick.into_iter().map(|tag| {
+                    let name = tag.clone();
+                    Button::new(SharedString::from(format!("quick-{tag}")))
+                        .label(tag)
+                        .ghost()
+                        .xsmall()
+                        .tooltip("This track has it too")
+                        .on_click(cx.listener(move |this, _, _, cx| this.answer_tag(name.clone(), true, cx)))
+                })),
+        );
+        panel = panel.child(div().text_xs().text_color(theme.muted_foreground).child(format!(
+            "Tags learn from examples: after {} tracks, the app suggests it for others that sound alike. \
+                     Each yes or no teaches it more.",
+            sound::tags::MIN_EXAMPLES
+        )));
+
+        if !state.like.is_empty() {
+            panel = panel.child(div().text_sm().text_color(theme.muted_foreground).child("Sounds like"));
+            for (id, name, similarity) in state.like.iter().take(6) {
+                let id = *id;
+                panel = panel.child(
+                    h_flex()
+                        .id(SharedString::from(format!("like-{id}")))
+                        .gap_3()
+                        .text_sm()
+                        .cursor_pointer()
+                        .hover(|s| s.underline())
+                        .child(
+                            div()
+                                .w(px(40.))
+                                .text_color(theme.muted_foreground)
+                                .child(format!("{:.0}%", similarity * 100.0)),
+                        )
+                        .child(div().truncate().child(name.clone()))
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenTrack(id)))),
+                );
+            }
+        }
+        Some(panel)
     }
 
     pub fn set_docked(&mut self, docked: bool, cx: &mut Context<Self>) {
@@ -186,6 +450,31 @@ impl TrackPage {
 }
 
 /// A rounded box around a section.
+/// Reads what the sound panel shows; `like`: also work out similar tracks.
+fn sound_state(conn: &rusqlite::Connection, track: &Track, like: bool) -> anyhow::Result<SoundState> {
+    let heard = match &track.local_path {
+        Some(path) => sound::stored(conn, path)?,
+        None => None,
+    };
+    let like = if like && heard.is_some() {
+        sound::tags::more_like_this(conn, track.id, 6)?
+            .into_iter()
+            .filter_map(|(id, similarity)| {
+                let t = unz_core::store::track(conn, id).ok().flatten()?;
+                Some((id, format!("{} – {}", t.artist, t.full_title()), similarity))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Ok(SoundState {
+        heard,
+        tags: sound::tags::of_track(conn, track.id)?,
+        known: sound::tags::all(conn)?.into_iter().map(|t| t.name).collect(),
+        like,
+    })
+}
+
 fn panel(cx: &App) -> Div {
     v_flex()
         .p_4()
@@ -993,6 +1282,9 @@ impl Render for TrackPage {
         let busy = !has_file || t.upgrading() || t.status == TrackStatus::NeedsReview;
 
         let mut col = v_flex().gap_3().pb_6().child(top).children(notice);
+        if let Some(sound) = self.sound_panel(cx) {
+            col = col.child(sound);
+        }
         if let Some(a) = analysis {
             col = col.child(a);
         }

@@ -153,6 +153,9 @@ enum Command {
     /// Files that sound worse than they should, and the hunt for better versions.
     #[command(subcommand)]
     Quality(QualityCommand),
+    /// What tracks sound like: styles, vocals, your own tags (a model listens).
+    #[command(subcommand)]
+    Sound(SoundCommand),
     /// Check audio files for fakes (e.g. a FLAC made from an MP3) by their spectrum.
     Check {
         /// Files to check; nothing given: every file in the library.
@@ -184,6 +187,35 @@ enum QualityCommand {
         /// Take it back: keep it off sticks again.
         #[arg(long)]
         undo: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum SoundCommand {
+    /// Let the model hear one file and print what it heard (stores nothing).
+    Hear { file: PathBuf },
+    /// Hear library files not heard yet (the worker does this by itself).
+    Run {
+        /// Stop after this many files.
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+    /// Your sound tags and how many examples each has.
+    Tags,
+    /// Learn every tag again from its examples, and suggest it anew.
+    Train,
+    /// Say a tag fits these tracks (or, with --no, that it doesn't).
+    Tag {
+        tag: String,
+        track_ids: Vec<i64>,
+        #[arg(long)]
+        no: bool,
+    },
+    /// Tracks that sound like this one.
+    Like {
+        track_id: i64,
+        #[arg(long, default_value_t = 10)]
+        n: usize,
     },
 }
 
@@ -376,6 +408,7 @@ fn run(command: Command) -> Result<i32> {
             Ok(0)
         }
         Command::Quality(cmd) => quality_command(&db.connect()?, cmd),
+        Command::Sound(cmd) => sound_command(&db.connect()?, &s, cmd),
         Command::Artwork => {
             let conn = db.connect()?;
             let web = unz_core::tagging::online::UreqWeb::default();
@@ -1212,6 +1245,93 @@ fn table(headers: &[&str], rows: impl IntoIterator<Item = Vec<String>>) {
     for row in rows {
         line(row);
     }
+}
+
+fn sound_command(conn: &rusqlite::Connection, s: &Settings, cmd: SoundCommand) -> Result<i32> {
+    use unz_core::sound::{self, model, tags};
+    let name = |id: i64| -> String {
+        store::track(conn, id)
+            .ok()
+            .flatten()
+            .map(|t| format!("{} – {}", t.artist, t.full_title()))
+            .unwrap_or_else(|| format!("track {id}"))
+    };
+    match cmd {
+        SoundCommand::Hear { file } => {
+            let models = model::shared(s)?;
+            let started = std::time::Instant::now();
+            let audio = unz_core::decode::decode_mono(&file, None)?;
+            let heard = sound::hear(&models, &audio)?;
+            let mut order: Vec<usize> = (0..heard.styles.len()).collect();
+            order.sort_by(|&a, &b| heard.styles[b].total_cmp(&heard.styles[a]));
+            for &i in order.iter().take(8) {
+                println!("{:5.3}  {}", heard.styles[i], sound::STYLE_NAMES[i]);
+            }
+            println!("voice {:.3}   ({:.1} s)", heard.voice, started.elapsed().as_secs_f64());
+        }
+        SoundCommand::Run { limit } => {
+            let mut done = 0;
+            while limit.is_none_or(|l| done < l)
+                && let Some(path) = sound::next_unheard(conn)?
+            {
+                let heard = sound::process(conn, s, &path)?;
+                let what = heard
+                    .map(|h| {
+                        let styles: Vec<String> = h.styles.iter().take(3).map(|(n, v)| format!("{n} {v:.2}")).collect();
+                        format!("{}{}", styles.join(", "), if h.vocal() { ", vocal" } else { "" })
+                    })
+                    .unwrap_or_else(|| "couldn't hear it".into());
+                println!("{}: {what}", path.file_name().unwrap_or_default().to_string_lossy());
+                done += 1;
+            }
+            println!("{done} files heard.");
+        }
+        SoundCommand::Tags => {
+            let all = tags::all(conn)?;
+            if all.is_empty() {
+                println!("No sound tags yet: unz sound tag NAME TRACK...");
+            }
+            for t in all {
+                println!(
+                    "{:20} {} examples, {} no, {} suggested",
+                    t.name, t.examples, t.nos, t.suggested
+                );
+            }
+        }
+        SoundCommand::Train => {
+            for t in tags::all(conn)? {
+                let n = tags::train(conn, &t.name)?;
+                println!("{:20} {} examples -> {n} suggested", t.name, t.examples);
+            }
+        }
+        SoundCommand::Tag { tag, track_ids, no } => {
+            for id in &track_ids {
+                tags::answer(conn, *id, &tag, !no)?;
+            }
+            let info = tags::all(conn)?
+                .into_iter()
+                .find(|t| t.name == tag.trim())
+                .unwrap_or_default();
+            println!(
+                "{}: {} examples, {} suggested{}",
+                info.name,
+                info.examples,
+                info.suggested,
+                if info.examples < tags::MIN_EXAMPLES {
+                    format!(" (suggestions start at {} examples)", tags::MIN_EXAMPLES)
+                } else {
+                    String::new()
+                }
+            );
+        }
+        SoundCommand::Like { track_id, n } => {
+            println!("Like {}:", name(track_id));
+            for (id, similarity) in tags::more_like_this(conn, track_id, n)? {
+                println!("{similarity:5.3}  {:>4}  {}", id, name(id));
+            }
+        }
+    }
+    Ok(0)
 }
 
 fn quality_command(conn: &rusqlite::Connection, cmd: QualityCommand) -> Result<i32> {

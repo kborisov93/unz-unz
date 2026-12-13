@@ -34,7 +34,7 @@ use crate::normalize::{FEAT_RE, fold};
 pub const CACHE_DAYS: i64 = 30;
 /// A failed lookup (network, server busy) is tried again after this long.
 const RETRY_DAYS: i64 = 1;
-const USER_AGENT: &str = concat!("unz-unz/", env!("CARGO_PKG_VERSION"));
+pub const USER_AGENT: &str = concat!("unz-unz/", env!("CARGO_PKG_VERSION"));
 
 /// What one place knows about a track.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

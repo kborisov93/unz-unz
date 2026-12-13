@@ -18,6 +18,9 @@ rusqlite = { version = "0.40", features = ["bundled-sqlcipher-vendored-openssl"]
 # reads and writes Rekordbox USB exports (export.pdb, exportLibrary.db, ANLZ files)
 rbox = { version = "0.3.2", default-features = false, features = ["anlz", "bundled-vendored-openssl", "device-library", "one-library"] }
 realfft = "3"
+sha2 = "0.10"
+# runs the sound model (ONNX) in pure Rust
+tract-onnx = "0.23.11"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 # lists drives (to find USB sticks) and their free space
 sysinfo = { version = "0.38", default-features = false, features = ["disk"] }
