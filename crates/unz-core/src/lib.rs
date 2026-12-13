@@ -19,6 +19,7 @@ pub mod normalize;
 pub mod pipeline;
 pub mod playlists;
 pub mod quality;
+pub mod rekordbox;
 pub mod slskd;
 pub mod slskd_manager;
 pub mod sources;

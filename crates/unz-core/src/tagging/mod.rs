@@ -303,6 +303,21 @@ pub fn read_fields(path: &Path) -> Result<Vec<(Field, String)>> {
     Ok(out)
 }
 
+/// The file's embedded front cover (or its first picture).
+pub fn read_cover(path: &Path) -> Option<Vec<u8>> {
+    use lofty::file::TaggedFileExt as _;
+    let options = ParseOptions::new()
+        .read_properties(false)
+        .parsing_mode(ParsingMode::Relaxed);
+    let tagged = lofty::probe::Probe::open(path).ok()?.options(options).read().ok()?;
+    let pictures: Vec<&Picture> = tagged.tags().iter().flat_map(|t| t.pictures()).collect();
+    pictures
+        .iter()
+        .find(|p| p.pic_type() == PictureType::CoverFront)
+        .or(pictures.first())
+        .map(|p| p.data().to_vec())
+}
+
 /// Opens the file's tag, lets `change` edit it, and saves when it says so.
 /// `change` also learns whether the file already has a cover.
 fn edit(path: &Path, change: &mut dyn FnMut(&mut dyn Fields, bool) -> bool) -> Result<()> {

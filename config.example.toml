@@ -85,3 +85,13 @@ sync_interval_min = 360 # re-read sources every 6 hours
 # overwrite = false
 # a personal Discogs token adds genres and styles
 # discogs_token = ""
+
+[usb]
+# the USB stick (its top folder) last exported to
+# target = "/media/you/STICK"
+# the old Device Library (export.pdb): every CDJ/XDJ
+# device_library = true
+# the new OneLibrary (exportLibrary.db): CDJ-3000X, XDJ-AZ, OPUS-QUAD, OMNIS-DUO
+# one_library = true
+# the sources (by number, see `unz source list`) to put on it; empty: everything
+# sources = []

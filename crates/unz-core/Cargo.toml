@@ -19,6 +19,8 @@ rusqlite = { version = "0.40", features = ["bundled-sqlcipher-vendored-openssl"]
 rbox = { version = "0.3.2", default-features = false, features = ["anlz", "bundled-vendored-openssl", "device-library", "one-library"] }
 realfft = "3"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# lists drives (to find USB sticks) and their free space
+sysinfo = { version = "0.38", default-features = false, features = ["disk"] }
 symphonia = { version = "0.5", features = ["mp3", "aac", "alac", "aiff", "isomp4"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }

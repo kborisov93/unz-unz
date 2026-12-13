@@ -18,6 +18,7 @@ gpui_kit::assets::icon_assets!(
         X,
         House,
         RefreshCw,
+        Usb,
         ArrowLeft,
         ExternalLink,
         FolderOpen,

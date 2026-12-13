@@ -342,8 +342,9 @@ pub struct UsbSettings {
     pub device_library: bool,
     /// The new OneLibrary (exportLibrary.db): CDJ-3000X, XDJ-AZ, OPUS-QUAD, OMNIS-DUO.
     pub one_library: bool,
-    /// Playlists to put on the stick; empty: everything in the library.
-    pub playlists: Vec<String>,
+    /// The sources (by number) whose tracks go on the stick, each as a playlist;
+    /// empty: every downloaded track, with every source as a playlist.
+    pub sources: Vec<i64>,
 }
 
 impl Default for UsbSettings {
@@ -352,7 +353,7 @@ impl Default for UsbSettings {
             target: None,
             device_library: true,
             one_library: true,
-            playlists: Vec::new(),
+            sources: Vec::new(),
         }
     }
 }
@@ -388,7 +389,7 @@ pub const EDITABLE: &[&str] = &[
     "usb.target",
     "usb.device_library",
     "usb.one_library",
-    "usb.playlists",
+    "usb.sources",
 ];
 
 /// Variables of a Docker slskd setup that mean the same as one of our settings.

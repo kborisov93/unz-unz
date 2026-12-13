@@ -4,6 +4,8 @@ A desktop app that syncs YouTube playlists, SoundCloud likes/playlists and Bandc
 finds the tracks on Soulseek through [slskd](https://github.com/slskd/slskd), downloads the best
 copy (lossless: FLAC, AIFF, WAV or ALAC; else MP3 320) and files it into a tagged library.
 Tracks you already have are skipped, and every source gets an .m3u8 playlist for Rekordbox.
+It analyzes and tags the library, and puts it on a USB stick for Pioneer CDJs/XDJs with
+beat grids, keys, cue points and waveforms, without Rekordbox.
 
 Written in Rust with [GPUI Kit](https://gpui-kit.com). Notes for learning Rust from this code
 are in [docs/learning](docs/learning/README.md).
@@ -107,6 +109,9 @@ The pages:
   - near misses with the reason each was rejected;
   - fix a badly parsed artist/title/mix, or search Soulseek with your own words.
 - **Sources:** add, pause or remove sources; set each source's folder; write the playlists now.
+- **USB:** put the library (or some sources, each as a playlist) on a USB stick for Pioneer
+  players, in the old Device Library format, the new OneLibrary, or both; check a stick; write a
+  `rekordbox.xml` for Rekordbox itself.
 - **Settings:** the Soulseek account, download folder, folders to check for tracks you already have,
   accepted formats, thresholds, Bandcamp. These are stored in the database and override `config.toml`.
 
@@ -138,6 +143,13 @@ unz pause [--sync|--downloads] # pause syncing and/or downloading (both by defau
 unz resume [--sync|--downloads]
 unz scan                      # index library + scan folders, mark tracks you already have
 unz playlists                 # rewrite the per-source .m3u8 files
+unz check --library           # spectrum check for fakes (or give files)
+unz analyze [--compare]       # BPM, key, energy, cues for the library
+unz tag [--analysis] [--online] [--clean [--apply]]
+unz usb drives                # USB sticks found
+unz usb export /media/you/STICK [--source 1] [--format old|new|both] [--replace]
+unz usb check /media/you/STICK
+unz rekordbox data/rekordbox.xml
 unz slskd check               # is slskd up and logged in?
 unz slskd search "anything"   # raw Soulseek search
 ```
@@ -183,6 +195,18 @@ a failed download moves on to the next candidate; with none left the track backs
   cached for 30 days. "Tidy up" on the track page, or `unz tag --clean [--apply]` for all, fixes
   messy artist/title tags ("[FREE DL]", "(Original Mix)", featured artists into the artist tag,
   ALL CAPS titles) and renames files to match.
+- **USB sticks** (`crates/unz-core/src/rekordbox/`): the music goes to `Contents/<Artist>/<Album>/`,
+  and next to it, in `PIONEER/`, both Rekordbox libraries: the Device Library (`export.pdb`, read
+  by every CDJ/XDJ) and OneLibrary (`exportLibrary.db`, for the CDJ-3000X, XDJ-AZ, OPUS-QUAD and
+  OMNIS-DUO), plus per-track analysis files with the beat grid, hot and memory cues, loops and the
+  waveforms (blue, colour and 3-band), and covers. Exporting again only copies new or changed
+  music and removes what's no longer wanted. A stick that Rekordbox wrote is never overwritten
+  unless you say so, and then its `PIONEER` folder is kept as `PIONEER.backup-<time>`. The files
+  are written with [rbox](https://github.com/dylanljones/rbox) and read back with it and with
+  [pyrekordbox](https://github.com/dylanljones/pyrekordbox); they haven't met a real player yet,
+  so check a stick in Rekordbox (it shows USB drives under Devices) before a gig.
+  `rekordbox.xml` carries the same tracks, grids, cues and playlists for Rekordbox itself. Under
+  WSL, files outside `/mnt/<drive>` are given as `\\wsl.localhost\<distro>\...` paths (untested).
 - **Metadata**: each source item keeps its position in the list and what the source says about it.
   Each imported track keeps its codec, bit depth, sample rate, size, tags and Soulseek origin.
 - **Tags**: a file's own tags are kept. unz-unz fills in missing artist/title and adds

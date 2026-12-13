@@ -18,6 +18,7 @@ use crate::settings_page::SettingsPage;
 use crate::sources::SourcesPage;
 use crate::track_page::{GoBack, TrackPage};
 use crate::tracks::TracksView;
+use crate::usb_page::UsbPage;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -25,6 +26,7 @@ enum Page {
     Tracks,
     Review,
     Sources,
+    Usb,
     Settings,
     Track,
 }
@@ -36,6 +38,7 @@ impl Page {
             Page::Tracks => "Tracks",
             Page::Review => "Review",
             Page::Sources => "Sources",
+            Page::Usb => "USB",
             Page::Settings => "Settings",
             Page::Track => "Track",
         }
@@ -47,6 +50,7 @@ pub struct Workspace {
     overview: Entity<OverviewPage>,
     tracks: Entity<TracksView>,
     sources: Entity<SourcesPage>,
+    usb: Entity<UsbPage>,
     settings: Entity<SettingsPage>,
     track: Entity<TrackPage>,
     player: Entity<PlayerBar>,
@@ -63,6 +67,7 @@ impl Workspace {
         let player = cx.new(|cx| PlayerBar::new(window, cx));
         let tracks = cx.new(|cx| TracksView::new(data.clone(), player.clone(), window, cx));
         let sources = cx.new(|cx| SourcesPage::new(data.clone(), window, cx));
+        let usb = cx.new(|cx| UsbPage::new(data.clone(), window, cx));
         let settings = cx.new(|cx| SettingsPage::new(data.clone(), window, cx));
         let track = cx.new(|cx| TrackPage::new(data.clone(), player.clone(), window, cx));
         let subscriptions = vec![
@@ -83,6 +88,7 @@ impl Workspace {
             overview,
             tracks,
             sources,
+            usb,
             settings,
             track,
             player,
@@ -137,6 +143,7 @@ impl Workspace {
                 div().text_xs().when(review > 0, |d| d.child(review.to_string()))
             }))
             .child(item(Page::Sources, IconName::Rss, cx))
+            .child(item(Page::Usb, IconName::Usb, cx))
             .child(item(Page::Settings, IconName::Settings, cx));
         Sidebar::new("sidebar")
             .collapsible(false)
@@ -252,6 +259,7 @@ impl Render for Workspace {
                 Page::Overview => self.overview.clone().into_any_element(),
                 Page::Tracks | Page::Review => self.tracks.clone().into_any_element(),
                 Page::Sources => self.sources.clone().into_any_element(),
+                Page::Usb => self.usb.clone().into_any_element(),
                 Page::Settings => self.settings.clone().into_any_element(),
                 Page::Track => self.track.clone().into_any_element(),
             }

@@ -22,7 +22,7 @@ use unz_core::slskd_manager::SlskdManager;
 use unz_core::sources::YtDlp;
 use unz_core::tagging::{self, clean, online};
 use unz_core::worker::Worker;
-use unz_core::{actions, library_index, playlists, quality, store, sync};
+use unz_core::{actions, library_index, playlists, quality, rekordbox, store, sync};
 
 #[derive(Parser)]
 #[command(name = "unz", version, about = "Sync music lists and fetch the tracks from Soulseek")]
@@ -134,6 +134,19 @@ enum Command {
         #[arg(long = "track")]
         tracks: Vec<i64>,
     },
+    /// Write a rekordbox.xml (tracks with beat grid, key and cues; a playlist per source)
+    /// for Rekordbox's "rekordbox xml" library.
+    Rekordbox {
+        /// Where to write it.
+        #[arg(default_value = "data/rekordbox.xml")]
+        path: PathBuf,
+        /// Only these sources (by number, see `unz source list`).
+        #[arg(long = "source")]
+        sources: Vec<i64>,
+    },
+    /// Put the library on a USB stick for Pioneer players (no Rekordbox needed).
+    #[command(subcommand)]
+    Usb(UsbCommand),
     /// Check audio files for fakes (e.g. a FLAC made from an MP3) by their spectrum.
     Check {
         /// Files to check; nothing given: every file in the library.
@@ -145,6 +158,28 @@ enum Command {
         #[arg(long)]
         problems: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum UsbCommand {
+    /// Copy the music and write both Rekordbox libraries, analysis files and covers.
+    Export {
+        /// The stick (its root folder, e.g. /media/you/STICK or E:\).
+        target: PathBuf,
+        /// Only these sources (by number); default: every downloaded track.
+        #[arg(long = "source")]
+        sources: Vec<i64>,
+        /// old: Device Library only (export.pdb); new: OneLibrary only; both (default).
+        #[arg(long, default_value = "both")]
+        format: String,
+        /// The stick has a library Rekordbox made: move it aside (PIONEER.backup-...) and write ours.
+        #[arg(long)]
+        replace: bool,
+    },
+    /// Read a stick's libraries back and check every track's files.
+    Check { target: PathBuf },
+    /// List the drives that look like USB sticks.
+    Drives,
 }
 
 #[derive(Subcommand)]
@@ -260,6 +295,95 @@ fn run(command: Command) -> Result<i32> {
             Ok(0)
         }
         Command::Analyze { files, compare } => analyze(&db, &s, files, compare),
+        Command::Rekordbox { path, sources } => {
+            let export = rekordbox::collect(&db.connect()?, &s, &sources)?;
+            rekordbox::xml::write(&export, &path)?;
+            println!(
+                "{}: {} tracks, {} playlists.",
+                path.display(),
+                export.tracks.len(),
+                export.playlists.len()
+            );
+            Ok(0)
+        }
+        Command::Usb(UsbCommand::Export {
+            target,
+            sources,
+            format,
+            replace,
+        }) => {
+            let options = rekordbox::usb::UsbOptions {
+                device_library: format != "new",
+                one_library: format != "old",
+                replace_foreign: replace,
+            };
+            let export = rekordbox::collect(&db.connect()?, &s, &sources)?;
+            let mut last = String::new();
+            let report = rekordbox::usb::export(&target, &export, &options, &mut |_, what| {
+                if what != last && !what.starts_with("Copying") {
+                    println!("{what}");
+                    last = what.to_string();
+                }
+            })?;
+            if let Some(backup) = &report.backup {
+                println!("The stick's Rekordbox library was moved to {}.", backup.display());
+            }
+            for w in &report.warnings {
+                println!("warning: {w}");
+            }
+            println!(
+                "{} tracks, {} playlists: {} copied ({:.0} MB), {} already there, {} removed.",
+                report.tracks,
+                report.playlists,
+                report.copied,
+                report.bytes_copied as f64 / 1e6,
+                report.kept,
+                report.removed
+            );
+            Ok(0)
+        }
+        Command::Usb(UsbCommand::Drives) => {
+            let drives = rekordbox::usb::drives();
+            if drives.is_empty() {
+                println!("No USB drives found. You can still give a folder to `unz usb export`.");
+            }
+            for d in drives {
+                println!(
+                    "{}  {}  {:.1} of {:.1} GB free{}",
+                    d.path.display(),
+                    d.name,
+                    d.free as f64 / 1e9,
+                    d.total as f64 / 1e9,
+                    if d.has_library {
+                        "  (has a Rekordbox library)"
+                    } else {
+                        ""
+                    }
+                );
+            }
+            Ok(0)
+        }
+        Command::Usb(UsbCommand::Check { target }) => {
+            let report = rekordbox::usb::check(&target)?;
+            if let Some((tracks, playlists)) = report.device_library {
+                println!("Device Library (export.pdb): {tracks} tracks, {playlists} playlists");
+            }
+            if let Some((tracks, playlists, cues)) = report.one_library {
+                println!("OneLibrary (exportLibrary.db): {tracks} tracks, {playlists} playlists, {cues} cues");
+            }
+            println!(
+                "{}",
+                if report.ours {
+                    "Written by unz-unz."
+                } else {
+                    "Written by Rekordbox (or another program)."
+                }
+            );
+            for p in &report.problems {
+                println!("problem: {p}");
+            }
+            Ok(if report.problems.is_empty() { 0 } else { 1 })
+        }
         Command::Tag {
             analysis,
             online,

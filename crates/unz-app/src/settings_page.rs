@@ -150,7 +150,7 @@ impl SettingsPage {
     }
 }
 
-fn panel(title: &'static str, cx: &App) -> Div {
+pub fn panel(title: &'static str, cx: &App) -> Div {
     v_flex()
         .flex_1()
         .min_w(px(360.))
@@ -163,7 +163,7 @@ fn panel(title: &'static str, cx: &App) -> Div {
         .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(title))
 }
 
-fn hint(text: impl Into<SharedString>, cx: &App) -> Div {
+pub fn hint(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
         .text_sm()
         .text_color(cx.theme().muted_foreground)
