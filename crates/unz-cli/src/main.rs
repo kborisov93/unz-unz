@@ -20,6 +20,7 @@ use unz_core::pipeline::Pipeline;
 use unz_core::slskd::{SearchLimits, SlskdClient};
 use unz_core::slskd_manager::SlskdManager;
 use unz_core::sources::YtDlp;
+use unz_core::tagging::{self, clean, online};
 use unz_core::worker::Worker;
 use unz_core::{actions, library_index, playlists, quality, store, sync};
 
@@ -109,6 +110,29 @@ enum Command {
         /// Afterwards, compare the library results with the BPM and key tags already in the files.
         #[arg(long)]
         compare: bool,
+    },
+    /// Tags: BPM, key and energy from the analysis; album, label, year, genre and
+    /// cover from MusicBrainz (and Discogs with a token); tidy artist/title tags and
+    /// file names. Nothing chosen: all three. Only files in the download folder change.
+    Tag {
+        /// Write the stored analysis (BPM, key, energy).
+        #[arg(long)]
+        analysis: bool,
+        /// Look tracks up online.
+        #[arg(long)]
+        online: bool,
+        /// Tidy artist and title tags and file names (shows the changes; add --apply to make them).
+        #[arg(long)]
+        clean: bool,
+        /// Make the --clean changes.
+        #[arg(long)]
+        apply: bool,
+        /// Online: ask again, even if asked in the last 30 days.
+        #[arg(long)]
+        fresh: bool,
+        /// Only these tracks (by number, see `unz tracks`).
+        #[arg(long = "track")]
+        tracks: Vec<i64>,
     },
     /// Check audio files for fakes (e.g. a FLAC made from an MP3) by their spectrum.
     Check {
@@ -236,6 +260,26 @@ fn run(command: Command) -> Result<i32> {
             Ok(0)
         }
         Command::Analyze { files, compare } => analyze(&db, &s, files, compare),
+        Command::Tag {
+            analysis,
+            online,
+            clean,
+            apply,
+            fresh,
+            tracks,
+        } => {
+            let all = !(analysis || online || clean);
+            tag(
+                &db,
+                &s,
+                all || analysis,
+                all || online,
+                all || clean,
+                apply,
+                fresh,
+                &tracks,
+            )
+        }
         Command::Check {
             files,
             pictures,
@@ -726,6 +770,125 @@ fn analyze(db: &Database, s: &Settings, files: Vec<PathBuf>, compare: bool) -> R
     println!("{done} analyzed in {:.0}s", started.elapsed().as_secs_f64());
     if compare {
         compare_with_tags(&conn)?;
+    }
+    Ok(0)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn tag(
+    db: &Database,
+    s: &Settings,
+    analysis: bool,
+    online: bool,
+    clean: bool,
+    apply: bool,
+    fresh: bool,
+    only: &[i64],
+) -> Result<i32> {
+    let conn = db.connect()?;
+    if analysis {
+        let mut settings = s.clone();
+        settings.tagging.write_analysis = true;
+        let (changed, seen) = tagging::write_stored_analysis(&conn, &settings)?;
+        println!("Analysis: tags written in {changed} of {seen} analyzed files.");
+    }
+    if online {
+        let mut settings = s.clone();
+        settings.tagging.online = true;
+        let web = online::UreqWeb::default();
+        let ids: Vec<i64> = if only.is_empty() {
+            let mut stmt = conn.prepare("SELECT id FROM tracks WHERE local_path IS NOT NULL ORDER BY artist, title")?;
+            stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
+        } else {
+            only.to_vec()
+        };
+        let (mut matched, mut written) = (0, 0);
+        for id in &ids {
+            let Some(t) = store::track(&conn, *id)? else {
+                eprintln!("no track #{id}");
+                continue;
+            };
+            let outcome = online::tag_track(&conn, &settings, &web, *id, fresh)?;
+            if !outcome.matched.is_empty() {
+                matched += 1;
+            }
+            let w = &outcome.written;
+            if !w.fields.is_empty() || w.cover {
+                written += 1;
+            }
+            let mut what: Vec<String> = w.fields.iter().map(|f| f.label().to_lowercase()).collect();
+            if w.cover {
+                what.push("cover".into());
+            }
+            println!(
+                "#{id} {} - {}: {}{}{}",
+                t.artist,
+                t.title,
+                if outcome.matched.is_empty() {
+                    "not found".into()
+                } else {
+                    outcome.matched.join(", ")
+                },
+                if what.is_empty() {
+                    String::new()
+                } else {
+                    format!("; wrote {}", what.join(", "))
+                },
+                if w.kept.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "; kept the file's {}",
+                        w.kept
+                            .iter()
+                            .map(|f| f.label().to_lowercase())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                },
+            );
+            for e in outcome.errors {
+                println!("    {e}");
+            }
+        }
+        println!(
+            "Online: {matched} of {} tracks found, {written} files changed.",
+            ids.len()
+        );
+    }
+    if clean {
+        let mut proposals = clean::library_proposals(&conn, s)?;
+        if !only.is_empty() {
+            proposals.retain(|p| p.track_id.is_some_and(|id| only.contains(&id)));
+        }
+        for p in &proposals {
+            println!("#{}", p.track_id.unwrap_or_default());
+            if p.names.artist != p.old_artist {
+                println!("    artist: {:?} -> {:?}", p.old_artist, p.names.artist);
+            }
+            if p.names.full_title() != p.old_title {
+                println!("    title:  {:?} -> {:?}", p.old_title, p.names.full_title());
+            }
+            if let Some(name) = &p.new_name {
+                println!(
+                    "    file:   {} -> {name}",
+                    p.path.file_name().unwrap_or_default().to_string_lossy()
+                );
+            }
+            if apply {
+                clean::apply(&conn, s, p)?;
+            }
+        }
+        match (proposals.len(), apply) {
+            (0, _) => println!("Names: nothing to tidy."),
+            (n, true) => {
+                if s.library.write_playlists {
+                    playlists::write_all(&conn, &s.library_dir)?;
+                }
+                println!("Names: {n} files tidied.")
+            }
+            (n, false) => println!("Names: {n} files would change; run again with --apply to change them."),
+        }
     }
     Ok(0)
 }

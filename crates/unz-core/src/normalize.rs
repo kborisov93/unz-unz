@@ -217,6 +217,28 @@ fn segments(text: &str, uploader: &str) -> Vec<String> {
     segs
 }
 
+/// Tidies a title tag: drops junk ("[FREE DL]", "(Official Video)", "Premiere:"),
+/// catalog numbers and "(Original Mix)", and returns the remix/edit part
+/// separately, from "(X Remix)" or "Title - X Remix". Featured artists are
+/// dropped too: take them out first with `FEAT_RE` if you want to keep them.
+pub fn tidy_title(title: &str) -> (String, Option<String>) {
+    let text = PREFIX_RE.replace(&clean(title), "").into_owned();
+    let (stripped, mut mix) = strip_groups(&text);
+    let text = PREFIX_RE.replace(&stripped, "").into_owned();
+    let text = clean(&TRAILING_JUNK_RE.replace(&text, ""));
+    let mut text = POSITION_PREFIX_RE.replace(&text, "").into_owned();
+    if let Some((head, tail)) = text.rsplit_once(" - ").map(|(h, t)| (h.to_string(), clean(t))) {
+        if ORIGINAL_MIX_RE.is_match(&tail) {
+            text = head;
+        } else if mix.is_none() && is_mix(&tail) {
+            mix = Some(tail);
+            text = head;
+        }
+    }
+    let text = unspace(clean(&text));
+    (non_empty(text).unwrap_or_else(|| clean(title)), mix)
+}
+
 /// Returns `Some(text)` unless the text is empty: Python's `x or None`.
 fn non_empty(text: String) -> Option<String> {
     if text.is_empty() { None } else { Some(text) }

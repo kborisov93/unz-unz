@@ -195,3 +195,11 @@ fn fir(input: &[f32], rate: f64, hz: f64) -> Vec<f32> {
         })
         .collect()
 }
+
+/// A 4×4 PNG, for cover art.
+pub fn tiny_png() -> Vec<u8> {
+    let image = image::RgbImage::from_pixel(4, 4, image::Rgb([200, 40, 40]));
+    let mut out = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut out, image::ImageFormat::Png).unwrap();
+    out.into_inner()
+}

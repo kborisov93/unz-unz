@@ -24,6 +24,7 @@ pub mod slskd_manager;
 pub mod sources;
 pub mod store;
 pub mod sync;
+pub mod tagging;
 #[cfg(test)]
 mod testutil;
 pub mod worker;

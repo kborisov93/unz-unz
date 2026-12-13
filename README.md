@@ -173,6 +173,16 @@ a failed download moves on to the next candidate; with none left the track backs
   cues and an 8-bar intro loop). The track page shows it all; `unz analyze --compare` checks the
   results against BPM/key tags your files already have. On a test library BPM matched 87% (plus 5%
   at half/double tempo); keys matched 44% exactly and most others were a Camelot neighbour.
+- **Tags** (`crates/unz-core/src/tagging/`): the worker writes BPM, key (in your notation) and
+  energy into each downloaded file, then looks the track up on MusicBrainz (album, album artist,
+  label, catalog number, year, genre, ISRC, and the cover from the Cover Art Archive) and, with your
+  own token, Discogs (genres and styles). Bandcamp wishlist entries add label, album and year.
+  Empty tags are filled; values that differ from the file's are shown on the track page with a
+  "Use" button (or set `[tagging] overwrite = true`). Only files in the download folder are ever
+  changed. MusicBrainz is asked at most once a second, as `unz-unz/<version>`, and answers are
+  cached for 30 days. "Tidy up" on the track page, or `unz tag --clean [--apply]` for all, fixes
+  messy artist/title tags ("[FREE DL]", "(Original Mix)", featured artists into the artist tag,
+  ALL CAPS titles) and renames files to match.
 - **Metadata**: each source item keeps its position in the list and what the source says about it.
   Each imported track keeps its codec, bit depth, sample rate, size, tags and Soulseek origin.
 - **Tags**: a file's own tags are kept. unz-unz fills in missing artist/title and adds

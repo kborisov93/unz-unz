@@ -23,6 +23,7 @@ use crate::slskd::SlskdClient;
 use crate::slskd_manager::SlskdManager;
 use crate::sources::YtDlp;
 use crate::sync::sync_all;
+use crate::tagging::{self, online};
 
 /// What the worker is doing, for the window.
 #[derive(Debug, Clone, Default)]
@@ -132,6 +133,7 @@ fn run(
     state: &Mutex<WorkerState>,
     control: &Arc<Control>,
 ) {
+    let web = online::UreqWeb::default();
     let mut pipeline: Option<Pipeline<SlskdClient>> = None;
     let mut slskd_key = (String::new(), String::new());
     let (mut last_sync, mut last_scan): (Option<Instant>, Option<Instant>) = (None, None);
@@ -220,10 +222,24 @@ fn run(
                 && let Some(path) = analysis::next_unprocessed(pipe.conn(), &settings)?
             {
                 let done = analysis::process(pipe.conn(), &path, &settings)?;
+                if let Some(a) = &done.analysis
+                    && let Err(e) = tagging::write_analysis(pipe.conn(), &settings, &path, a)
+                {
+                    log::warn!("could not tag {}: {e:#}", path.display());
+                }
                 if let Some(report) = done.quality
                     && report.verdict == quality::Verdict::Fake
                 {
                     log::info!("{} looks fake: {}", path.display(), report.note);
+                }
+            }
+            // one online lookup per tick (MusicBrainz allows one request a second)
+            if settings.tagging.online
+                && let Some(track_id) = online::next_untagged(pipe.conn())?
+            {
+                let outcome = online::tag_track(pipe.conn(), &settings, &web, track_id, false)?;
+                for e in &outcome.errors {
+                    log::info!("tagging track {track_id}: {e}");
                 }
             }
             Ok(())

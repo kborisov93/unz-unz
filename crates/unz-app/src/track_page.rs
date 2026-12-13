@@ -15,6 +15,7 @@ use unz_core::actions::{self, CandidateRow, TrackDetail};
 use unz_core::analysis::{self, cues::Cue, key::Key, waveform::Waveform};
 use unz_core::models::TrackStatus;
 use unz_core::quality;
+use unz_core::tagging::{self, Field, TagState, clean, online};
 
 use crate::data::{AppData, ago, duration, local_time, size, status_chip};
 use crate::player::PlayerBar;
@@ -28,6 +29,8 @@ pub struct TrackPage {
     player: Entity<PlayerBar>,
     track_id: Option<i64>,
     detail: Option<Arc<TrackDetail>>,
+    /// The file's tags and what was found for them.
+    tags: Option<Arc<TagState>>,
     artist: Entity<InputState>,
     title: Entity<InputState>,
     mix: Entity<InputState>,
@@ -56,6 +59,7 @@ impl TrackPage {
             player,
             track_id: None,
             detail: None,
+            tags: None,
             artist,
             title,
             mix,
@@ -69,6 +73,7 @@ impl TrackPage {
     pub fn open(&mut self, track_id: i64, cx: &mut Context<Self>) {
         if self.track_id != Some(track_id) {
             self.detail = None;
+            self.tags = None;
             self.show_misses = false;
         }
         self.track_id = Some(track_id);
@@ -78,14 +83,26 @@ impl TrackPage {
     fn reload(&mut self, cx: &mut Context<Self>) {
         let Some(track_id) = self.track_id else { return };
         let db = self.data.read(cx).db().clone();
+        let settings = self.data.read(cx).settings().clone();
         cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move { actions::track_detail(&db.connect()?, track_id) })
+                .background_spawn(async move {
+                    let conn = db.connect()?;
+                    let detail = actions::track_detail(&conn, track_id)?;
+                    let tags = match &detail {
+                        Some(d) => tagging::tag_state(&conn, &settings, &d.track)?,
+                        None => None,
+                    };
+                    anyhow::Ok((detail, tags))
+                })
                 .await;
             this.update(cx, |page, cx| {
                 if page.track_id == Some(track_id) {
                     match result {
-                        Ok(detail) => page.detail = detail.map(Arc::new),
+                        Ok((detail, tags)) => {
+                            page.detail = detail.map(Arc::new);
+                            page.tags = tags.map(Arc::new);
+                        }
                         Err(e) => log::warn!("reading track {track_id}: {e:#}"),
                     }
                     cx.notify();
@@ -800,11 +817,14 @@ impl Render for TrackPage {
                 )
         });
 
+        let tags = self.tags.clone().map(|state| self.tags_panel(id, &state, cx));
+
         v_flex()
             .gap_3()
             .pb_6()
             .child(top)
             .when_some(analysis, |col, a| col.child(heading("Analysis")).child(a))
+            .when_some(tags, |col, t| col.child(heading("Tags")).child(t))
             .when_some(file, |col, file| col.child(heading("File")).child(file))
             .children(site_info)
             .child(edit)
@@ -820,6 +840,171 @@ impl Render for TrackPage {
             })
             .into_any_element()
     }
+}
+
+impl TrackPage {
+    /// The file's tags beside what the analysis and the lookups found, with a
+    /// button to use a found value, and tidier names when there are some.
+    fn tags_panel(&self, track_id: i64, state: &TagState, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme().clone();
+        let looked_up = match &state.looked_up {
+            Some(at) => format!("Looked up online {}.", ago_text(at)),
+            None => "Not looked up online yet.".into(),
+        };
+        let lookup = Button::new("lookup")
+            .label("Look up online")
+            .small()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.data.update(cx, |d, cx| {
+                    d.run(cx, move |db, settings| {
+                        let mut settings = settings.clone();
+                        settings.tagging.online = true;
+                        let web = online::UreqWeb::default();
+                        let outcome = online::tag_track(&db.connect()?, &settings, &web, track_id, true)?;
+                        let mut text = if outcome.matched.is_empty() {
+                            "Not found online.".to_string()
+                        } else {
+                            let names: Vec<&str> = outcome.matched.iter().map(|o| tagging::origin_label(o)).collect();
+                            format!("Found on {}.", names.join(", "))
+                        };
+                        if let Some(e) = outcome.errors.first() {
+                            text.push_str(&format!(" ({e})"));
+                        }
+                        Ok(Some(text))
+                    })
+                });
+            }));
+        let header = h_flex()
+            .gap_3()
+            .child(
+                div()
+                    .flex_1()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(if state.writable {
+                        looked_up
+                    } else {
+                        format!("{looked_up} This file is outside the download folder, so its tags are only read.")
+                    }),
+            )
+            .child(lookup);
+
+        let rows = Field::ALL.into_iter().filter_map(|field| {
+            let current = state.current.iter().find(|(f, _)| *f == field).map(|(_, v)| v.clone());
+            let found: Vec<_> = state.found.iter().filter(|f| f.field == field).collect();
+            if current.is_none() && found.is_empty() {
+                return None;
+            }
+            let mut offers = h_flex().gap_2().flex_wrap().flex_1();
+            for (i, f) in found.iter().enumerate() {
+                let same = current.as_deref().map(str::trim) == Some(f.value.trim());
+                let label = format!("{} · {}", f.value, tagging::origin_label(&f.origin));
+                let chip = div()
+                    .text_sm()
+                    .text_color(if same { theme.muted_foreground } else { theme.foreground })
+                    .child(label);
+                offers = offers.child(h_flex().gap_1().child(chip).when(!same && state.writable, |row| {
+                    let value = f.value.clone();
+                    row.child(
+                        Button::new(SharedString::from(format!("use-{}-{i}", field.as_str())))
+                            .label("Use")
+                            .xsmall()
+                            .ghost()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let value = value.clone();
+                                this.data.update(cx, |d, cx| {
+                                    d.run(cx, move |db, settings| {
+                                        tagging::apply_value(&db.connect()?, settings, track_id, field, &value)?;
+                                        Ok(Some(format!("{} set to {value}.", field.label())))
+                                    })
+                                });
+                            })),
+                    )
+                }));
+            }
+            Some(
+                h_flex()
+                    .gap_3()
+                    .items_start()
+                    .child(
+                        div()
+                            .w(px(120.))
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(field.label()),
+                    )
+                    .child(div().w(px(260.)).text_sm().child(current.unwrap_or_else(|| "—".into())))
+                    .child(offers),
+            )
+        });
+
+        let tidy = state.clean.clone().map(|p| {
+            let mut lines = Vec::new();
+            if p.names.artist != p.old_artist {
+                lines.push(format!("artist: {} → {}", or_dash(&p.old_artist), p.names.artist));
+            }
+            if p.names.full_title() != p.old_title {
+                lines.push(format!("title: {} → {}", or_dash(&p.old_title), p.names.full_title()));
+            }
+            if let Some(name) = &p.new_name {
+                lines.push(format!("file name: {name}"));
+            }
+            h_flex()
+                .gap_3()
+                .items_start()
+                .child(
+                    div()
+                        .w(px(120.))
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child("Tidier names"),
+                )
+                .child(v_flex().flex_1().text_sm().children(lines))
+                .child(
+                    Button::new("tidy")
+                        .label("Tidy up")
+                        .small()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let p = p.clone();
+                            this.data.update(cx, |d, cx| {
+                                d.run(cx, move |db, settings| {
+                                    let conn = db.connect()?;
+                                    clean::apply(&conn, settings, &p)?;
+                                    if settings.library.write_playlists {
+                                        unz_core::playlists::write_all(&conn, &settings.library_dir)?;
+                                    }
+                                    Ok(Some("Names tidied.".into()))
+                                })
+                            });
+                        })),
+                )
+        });
+
+        panel(cx)
+            .child(header)
+            .child(
+                h_flex()
+                    .gap_3()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(div().w(px(120.)).child("Tag"))
+                    .child(div().w(px(260.)).child("In the file"))
+                    .child(div().child("Found")),
+            )
+            .children(rows)
+            .children(tidy)
+    }
+}
+
+fn or_dash(text: &str) -> &str {
+    if text.is_empty() { "—" } else { text }
+}
+
+/// "2026-12-13 10:00:00" (UTC) → "3 days ago".
+fn ago_text(stored: &str) -> String {
+    chrono::NaiveDateTime::parse_from_str(stored, "%Y-%m-%d %H:%M:%S%.f")
+        .map(|t| ago(Some(t)))
+        .unwrap_or_else(|_| stored.to_string())
 }
 
 fn site_name(kind: unz_core::models::SourceKind) -> &'static str {
