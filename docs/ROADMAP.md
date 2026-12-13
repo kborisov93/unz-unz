@@ -37,8 +37,32 @@ unz-unz started as a Python program with a web dashboard. It is now a Rust deskt
   formats, the Device Library (`export.pdb`) and OneLibrary (`exportLibrary.db`), with ANLZ files
   (grid, cues, loops, waveforms) and covers. Incremental updates, Rekordbox's own sticks kept.
 
+## Done: better copies, a calmer window, and sound tags
+
+- [x] **Better versions** (`pipeline.rs`): a download you'd hear the loss in (cut below 19 kHz)
+  is kept and the other files found are tried one by one; a better one replaces it. If none is
+  better, it's flagged and left off USB sticks until you say otherwise. A FLAC made from a good
+  MP3 waits for real lossless without being flagged. "Look again" searches later. The analysis
+  runs right after each download.
+- [x] **The window**: track details beside the list (resizable), a track page that shows what
+  matters and folds the rest, column widths that stay, a labelled Sync on/off button, list and
+  waveform views of the track list, and a player with a mini and a deck view (waveform, beat
+  grid, cues, click to seek).
+- [x] **Pictures** (`artwork.rs`): the file's cover or the source's picture for every track,
+  written into downloaded files that have none.
+- [x] **Sound** (`sound/`): Essentia's Discogs-EffNet model run in Rust (tract), with the mel
+  front end matched to Essentia's. Style (replaces the genre), vocals, "sounds like", and your
+  own tags taught by example, written to the players as #hashtags.
+
 ## Next
 
+- **My Tags on the stick.** OneLibrary has "My Tag" (the CDJ-3000X filters by it); the sound
+  tags go into the comment for now. rbox reads My Tags; writing them needs a look at its tables.
+- **Mood and feel heads.** Essentia has small models on the same embeddings (danceability,
+  mood, "dark/bright", "acoustic/electronic"); each is a few hundred KB and would add ready-made
+  tags without examples.
+- **A tag that's mostly one style.** When a tag's examples are mostly one style, suggest the
+  other tracks of that style first (and say why).
 - **A real stick in a real player.** Everything is checked by reading it back with two libraries
   (rbox, pyrekordbox), not yet on a CDJ. Things to look at there: the colour waveforms, cue
   positions on MP3s (players count MP3 frames differently), and the OneLibrary cue rows.

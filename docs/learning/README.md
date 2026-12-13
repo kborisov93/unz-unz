@@ -20,6 +20,9 @@ Read them in order; each takes about five minutes.
 | 10 | [Numbers in bulk: slices, iterators and the FFT](10-fft-and-slices.md) | the fake-lossless check |
 | 11 | [Binary file formats, described instead of parsed](11-binary-formats.md) | the Pioneer analysis files |
 | 12 | [Feature flags and native libraries](12-features-and-native-libraries.md) | why rusqlite had to move |
+| 13 | [Running a neural network: ONNX, tract and tensors](13-running-a-neural-network.md) | the sound model |
+| 14 | [Drawing your own element: GPUI's canvas](14-drawing-with-canvas.md) | waveforms and the player |
+| 15 | [Learning from a few examples](15-learning-from-a-few-examples.md) | sound tags taught by example |
 
 ## Running things
 

@@ -4,8 +4,10 @@ A desktop app that syncs YouTube playlists, SoundCloud likes/playlists and Bandc
 finds the tracks on Soulseek through [slskd](https://github.com/slskd/slskd), downloads the best
 copy (lossless: FLAC, AIFF, WAV or ALAC; else MP3 320) and files it into a tagged library.
 Tracks you already have are skipped, and every source gets an .m3u8 playlist for Rekordbox.
-It analyzes and tags the library, and puts it on a USB stick for Pioneer CDJs/XDJs with
-beat grids, keys, cue points and waveforms, without Rekordbox.
+It analyzes and tags the library, keeps looking for a better copy of anything that sounds
+worse than it should, tags each track by how it sounds (style, vocals, and your own tags like
+"hypnotic" or "broken beat", taught by example), and puts it on a USB stick for Pioneer CDJs/XDJs
+with beat grids, keys, cue points and waveforms, without Rekordbox.
 
 Written in Rust with [GPUI Kit](https://gpui-kit.com). Notes for learning Rust from this code
 are in [docs/learning](docs/learning/README.md).
@@ -97,18 +99,26 @@ The pages:
 - **Overview:** what the worker is doing, searches and downloads in progress, the activity log, the tracks
   that need a review and the ones that just arrived.
   - "Pause syncing" stops re-reading sources; "Pause downloading" stops new searches and downloads,
-    and running downloads still finish. The big button in the header pauses or resumes both.
+    and running downloads still finish. The **Sync on / Sync off** button in the header pauses or
+    resumes both (amber "Sync partly on" when only one is paused).
   - Both pauses are kept across restarts. Each source can also be paused on the Sources page.
-- **Tracks:** filter by status, search, sort. Click a row to open the track; right-click it for
-  Play, Search again and Ignore.
+- **Tracks:** filter by status, by "Low quality", or by sound tag; search (also finds styles and
+  tags), sort, and widen columns (widths are remembered). Two views: **List**, one line per track,
+  and **Waveforms**, taller rows with the track's picture and its waveform. Clicking a row opens
+  the track beside the list (drag the divider; ⤢ makes it a full page); right-click for Play,
+  Search again and Ignore.
 - **Review:** the tracks waiting for you to pick a file.
-- **Track page** (click any track):
-  - play the downloaded file, show it in its folder, or open the track on YouTube, SoundCloud or Bandcamp;
-  - the file's format, bit depth, sample rate and tags, which peer it came from, and what the source
-    says about the track (genre, release date, album, channel…);
-  - all candidates with a score breakdown; download any of them;
-  - near misses with the reason each was rejected;
-  - fix a badly parsed artist/title/mix, or search Soulseek with your own words.
+- **Track page** (click any track): what matters first, the rest folded away (click a heading to
+  open it; sections open by themselves when they need you):
+  - the picture, title, status, and Play / Show in folder / Search again / Ignore;
+  - a quality notice when the file sounds worse than it should, with its spectrogram, "Put on USB
+    sticks anyway" and "Look for a better version";
+  - **Sound**: the styles the model hears, vocal or instrumental, your sound tags (with ✓/✗ for
+    suggestions, and one-click buttons for tags you already use), and the tracks it sounds like;
+  - the analysis: BPM, key, energy, the waveform with cues, the cue list;
+  - folded: **Tags** (the file's tags and what was found online), **File**, **Where it's from**,
+    and **Search and downloads** (fix the parsed title, search with your own words, every file
+    found with its score, near misses, and past downloads).
 - **Sources:** add, pause or remove sources; set each source's folder; write the playlists now.
 - **USB:** put the library (or some sources, each as a playlist) on a USB stick for Pioneer
   players, in the old Device Library format, the new OneLibrary, or both; check a stick; write a
@@ -116,7 +126,10 @@ The pages:
 - **Settings:** the Soulseek account, download folder, folders to check for tracks you already have,
   accepted formats, thresholds, Bandcamp. These are stored in the database and override `config.toml`.
 
-The player at the bottom keeps playing while you move between pages (▶ in the track list).
+The player at the bottom keeps playing while you move between pages (▶ in the track list). It
+has two sizes (the ⤢ button): **Mini**, one line with a seek bar, and **Deck**, like a CDJ's
+screen: the picture, BPM, key and file, a few bars around the playhead with the beat grid and cues,
+and the whole track below; click either waveform to jump there.
 
 ## The command line
 
@@ -145,6 +158,15 @@ unz resume [--sync|--downloads]
 unz scan                      # index library + scan folders, mark tracks you already have
 unz playlists                 # rewrite the per-source .m3u8 files
 unz check --library           # spectrum check for fakes (or give files)
+unz quality list              # files that sound bad, and tracks still looking for a better one
+unz quality retry --all-flagged   # search again for better versions (or give track numbers)
+unz quality accept 42 [--undo]    # put a flagged track on sticks anyway
+unz artwork                   # a picture for every track (the worker does this by itself)
+unz sound hear FILE           # what the sound model hears in a file
+unz sound run [--limit 20]    # let it hear the library (the worker does this by itself)
+unz sound tag Hypnotic 12 40 41   # tag tracks by hand (--no: it doesn't fit)
+unz sound tags | train        # your tags and their examples; learn them all again
+unz sound like 42             # tracks that sound like track 42
 unz analyze [--compare]       # BPM, key, energy, cues for the library
 unz tag [--analysis] [--online] [--clean [--apply]]
 unz usb drives                # USB sticks found
@@ -175,11 +197,16 @@ a failed download moves on to the next candidate; with none left the track backs
   - the exact mix (an edit or remix is a different track);
   - a length within 20 s of the source.
   Among the files that pass, it prefers lossless and peers with a free slot and a short queue.
-- **Fakes**: each download's spectrum is checked before it is filed (`crates/unz-core/src/quality.rs`).
-  A FLAC made from an MP3 still has the MP3's sharp cut at 16-20 kHz; such a file is deleted and
-  the next candidate downloaded (Settings → Quality; "Download anyway" keeps it). Library files are
-  checked in the background and only marked. The track page shows the spectrogram;
-  `unz check [FILES]` checks from the command line.
+- **Quality and better versions** (`crates/unz-core/src/quality.rs`, `pipeline.rs`): each
+  download's spectrum is checked. A file whose sound stops below 19 kHz (`[quality] audible_khz`)
+  lost something you can hear on a big system: it's kept, so you have the track, and the other
+  files found are downloaded one by one until one sounds right; a better one replaces it under the
+  same name. If none does, the best stays, flagged "low quality", and is left off USB sticks until
+  you say "Put on USB sticks anyway" (the flag stays). "Look again for all" (Tracks → Low quality)
+  searches again later, when new people may share it. A lossless file made from a good MP3 (cut
+  at 19-21 kHz) sounds fine and isn't flagged; it's replaced only if real lossless turns up
+  (`prefer_real_lossless`). The analysis runs right after each download. `unz check [FILES]`
+  checks from the command line.
 - **Analysis** (`crates/unz-core/src/analysis/`): the worker analyzes every library file in the
   background (about 1 s each): tempo and beat grid, key (Camelot, musical or Open Key), energy 1-10,
   a 3-band waveform, and cue points at phrase changes (hot cue A start, B drop, C mix out, plus memory
@@ -196,6 +223,19 @@ a failed download moves on to the next candidate; with none left the track backs
   cached for 30 days. "Tidy up" on the track page, or `unz tag --clean [--apply]` for all, fixes
   messy artist/title tags ("[FREE DL]", "(Original Mix)", featured artists into the artist tag,
   ALL CAPS titles) and renames files to match.
+- **Sound** (`crates/unz-core/src/sound/`): a model, [Discogs-EffNet](https://essentia.upf.edu/models.html)
+  from the Music Technology Group (Barcelona), listens to each library file in the background
+  (a few seconds each; it's downloaded once to `data/models/`, about 18 MB). It gives the track's
+  style, one of 400 Discogs styles ("Dub Techno", "Acid House", "Broken Beat"), which replaces
+  the uploader's genre in downloaded files (`[sound] write_genre`); whether it has vocals; and
+  1280 numbers describing its sound. Tracks with close numbers sound alike: that's "Sounds like"
+  on the track page, and how your own tags learn. Tag three tracks "Hypnotic" and the app
+  suggests it for tracks that sound like them; each ✓ or ✗ teaches it more. Feel words in the old
+  genres ("Techno (Raw / Deep / Hypnotic)") give the first examples. Tags go to Rekordbox and the
+  players as `#hashtags` in the comment (searchable on a CDJ).
+- **Pictures** (`crates/unz-core/src/artwork.rs`): each track gets a square picture: the file's
+  cover, or the picture of the video or upload it came from (YouTube's black bars cut off). A
+  downloaded file without a cover gets that picture written in (`[tagging] embed_source_art`).
 - **USB sticks** (`crates/unz-core/src/rekordbox/`): the music goes to `Contents/<Artist>/<Album>/`,
   and next to it, in `PIONEER/`, both Rekordbox libraries: the Device Library (`export.pdb`, read
   by every CDJ/XDJ) and OneLibrary (`exportLibrary.db`, for the CDJ-3000X, XDJ-AZ, OPUS-QUAD and
@@ -208,6 +248,7 @@ a failed download moves on to the next candidate; with none left the track backs
   so check a stick in Rekordbox (it shows USB drives under Devices) before a gig.
   `rekordbox.xml` carries the same tracks, grids, cues and playlists for Rekordbox itself. Under
   WSL, files outside `/mnt/<drive>` are given as `\\wsl.localhost\<distro>\...` paths (untested).
+  Tracks flagged "low quality" are left off unless you put them on anyway.
 - **Metadata**: each source item keeps its position in the list and what the source says about it.
   Each imported track keeps its codec, bit depth, sample rate, size, tags and Soulseek origin.
 - **Tags**: a file's own tags are kept. unz-unz fills in missing artist/title and adds
@@ -238,4 +279,6 @@ the earlier Python version.
 ## License
 
 GPL-3.0-or-later (see `LICENSE`). The Rekordbox export uses [rbox](https://github.com/dylanljones/rbox),
-which is GPL-3.0.
+which is GPL-3.0. The sound models ([Essentia](https://essentia.upf.edu/models.html)'s
+Discogs-EffNet and voice/instrumental) aren't part of this repository; the app downloads them
+on first use. They are licensed CC BY-NC-SA 4.0: free for personal, non-commercial use.
