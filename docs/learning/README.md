@@ -17,6 +17,9 @@ Read them in order; each takes about five minutes.
 | 7 | [GPUI: entities, contexts and async](07-gpui.md) | the app window |
 | 8 | [Traits, fakes and threads](08-traits-and-threads.md) | the pipeline and the worker |
 | 9 | [Blocking code in an async UI](09-blocking-code-in-an-async-ui.md) | actions, cover art, the Windows build |
+| 10 | [Numbers in bulk: slices, iterators and the FFT](10-fft-and-slices.md) | the fake-lossless check |
+| 11 | [Binary file formats, described instead of parsed](11-binary-formats.md) | the Pioneer analysis files |
+| 12 | [Feature flags and native libraries](12-features-and-native-libraries.md) | why rusqlite had to move |
 
 ## Running things
 

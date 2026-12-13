@@ -20,44 +20,34 @@ unz-unz started as a Python program with a web dashboard. It is now a Rust deskt
 - [ ] Packaging: ready-made downloads per OS (needs a Windows machine or CI for the release
   build's shaders), so nobody has to install Rust
 
-## Then: quality check ("spec check")
+## Done: the DJ side
 
-A file's extension and reported bitrate don't prove its quality. A FLAC made from an MP3
-(a "fake lossless" or transcode) looks fine on Soulseek, but it has the MP3's missing highs.
-After a download and before import, check that the file is what it claims:
+- [x] **Quality check** (`quality.rs`): each download's spectrum is checked before import. A
+  lossless file or "320" MP3 with an MP3's sharp cutoff is a fake; it's deleted and the next
+  candidate is tried (or only marked, by setting). Library files are checked in the background.
+  Spectrograms on the track page; `unz check`.
+- [x] **Analysis** (`analysis/`, pure Rust on realfft): tempo and a constant beat grid with the
+  downbeat, key (Camelot / musical / Open Key), energy 1-10 and loudness, a 3-band waveform, and
+  cue points at phrase changes (hot cues for start, drop and mix-out, memory cues, an 8-bar intro
+  loop). `unz analyze --compare` measures it against existing tags.
+- [x] **Tags** (`tagging/`): BPM, key and energy into the files; MusicBrainz (album, label, year,
+  genre, ISRC, catalog number, Cover Art Archive covers), Discogs with a personal token, Bandcamp
+  data; tidy artist/title names and file names. Differences are shown on the track page.
+- [x] **Rekordbox export** (`rekordbox/`): `rekordbox.xml`, and USB sticks written directly in both
+  formats, the Device Library (`export.pdb`) and OneLibrary (`exportLibrary.db`), with ANLZ files
+  (grid, cues, loops, waveforms) and covers. Incremental updates, Rekordbox's own sticks kept.
 
-- **Spectral cutoff.** Decode about 30 s from the middle of the track (ffmpeg, or soundfile for FLAC/WAV/AIFF).
-  Find the frequency above which energy drops to the noise floor.
-  - Real CD-quality lossless reaches about 20-22 kHz.
-  - MP3 320 cuts near 20 kHz; V0 near 19.5 kHz; 256 kbps near 19 kHz; 192 kbps near 18-19 kHz; 128 kbps near 16 kHz.
-  - A "lossless" file that cuts off at 16-19.5 kHz is a transcode.
-  - The same check on a "320" MP3 catches upsampled 128s.
-- **Container vs stream.** Compare bit depth and sample rate with what slskd reported.
-  For example, a "24/96" file that only holds 16-bit data has its low 8 bits zero or dithered noise.
-- **Bitrate sanity.**
-  - FLAC that compresses far better than music normally does (under about 400 kbps at 44.1/16) hints at a lossy source.
-  - An MP3 header that disagrees with the bitrate the peer reported.
-- **Result.** Store the verdict, cutoff frequency and a spectrogram PNG for each download, and show them on the track page.
-  - A failed check marks the candidate `failed` ("transcode, cutoff 16.1 kHz"). The pipeline then tries the next
-    peer, like any failed download. Optionally it also remembers peers that keep sharing transcodes.
-  - Thresholds go in `[quality]`. There is a switch to only flag files instead of rejecting them.
-- Run the same check over files already in the library (`unz check`), to find old fakes.
-- Decoding is already there (the player uses symphonia), so no ffmpeg is needed.
+## Next
 
-## Later
-
-- **Analysis**:
-  - BPM and beat grid;
-  - musical key in Camelot notation;
-  - loudness (LUFS);
-  - energy.
-- **Cue points and loops**:
-  - Hot cues at phrase starts (intro, first drop, breakdown, outro), from beat tracking and novelty or segment detection.
-  - Memory cues and an intro loop for mixing in.
-- **Rekordbox export**:
-  - A `rekordbox.xml` (File > Import collection in Rekordbox) with tracks, playlists (one per source, as with the
-    .m3u8 files today), beat grid, key and cues.
-  - Later, maybe write straight to Rekordbox's `master.db` (an encrypted SQLite database).
+- **A real stick in a real player.** Everything is checked by reading it back with two libraries
+  (rbox, pyrekordbox), not yet on a CDJ. Things to look at there: the colour waveforms, cue
+  positions on MP3s (players count MP3 frames differently), and the OneLibrary cue rows.
+- **Better keys.** 44% exact on a test library; most misses are a Camelot neighbour. Try a
+  harmonic-sum chromagram and an EDM-trained profile set.
+- **Tempo changes.** The grid is constant; live recordings and old disco drift. Detect drift and
+  write a beat grid that follows it.
 - **Playlists by metadata**: smart playlists from what the sources and tags say (genre, label, release year,
-  date added, source), on top of the per-source playlists.
+  date added, source), on top of the per-source playlists, also on the stick.
 - **Previews before download**: a few seconds of a candidate file from the peer, to judge near misses by ear.
+- **Maybe:** write into Rekordbox's own `master.db` (rbox can), so tracks appear in Rekordbox
+  with their analysis without an XML import.

@@ -26,7 +26,8 @@ are in [docs/learning](docs/learning/README.md).
 The first start builds the app, which takes several minutes:
 - macOS and Linux: the launcher installs [Rust](https://rustup.rs) if it's missing.
 - Windows: install Rust from [rustup.rs](https://rustup.rs) first. Accept the Visual Studio build
-  tools it offers.
+  tools it offers. Also install [Strawberry Perl](https://strawberryperl.com): the first build
+  compiles OpenSSL (for the encrypted Rekordbox library format), and its build scripts need Perl.
 
 On first use, the app downloads two programs into `data/`:
 - the Soulseek client slskd (about 55 MB), which it runs in the background, reachable only from this computer;
@@ -40,7 +41,7 @@ Closing the window stops everything, including the slskd it started.
 
 ```sh
 # once, on Linux: these system libraries
-sudo apt install libxkbcommon-x11-dev libfontconfig-dev libwayland-dev libvulkan-dev pkg-config
+sudo apt install libxkbcommon-x11-dev libfontconfig-dev libwayland-dev libvulkan-dev pkg-config perl make
 
 cargo run -p unz-app            # the app, from the repository root (the first build takes a few minutes)
 cargo run -p unz-cli -- status  # the command line (see below)
