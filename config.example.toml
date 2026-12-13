@@ -67,3 +67,21 @@ sync_interval_min = 360 # re-read sources every 6 hours
 # check_downloads = true
 # delete a fake and download the next file; false: keep it, marked "fake"
 # reject_fakes = true
+
+[analysis]
+# BPM, key, energy, waveform and cue points for every library file, in the background
+# enabled = true
+# your BPM range: a tempo outside it is halved or doubled to fit
+# bpm_min = 85.0
+# bpm_max = 175.0
+# key_notation = "camelot"                  # or "musical" (Am), "openkey" (1m)
+
+[tagging]
+# write BPM, key and energy into the files' tags
+# write_analysis = true
+# look up album, label, year, genre and cover on MusicBrainz
+# online = true
+# replace tags that already have a value; false: only fill empty ones
+# overwrite = false
+# a personal Discogs token adds genres and styles
+# discogs_token = ""

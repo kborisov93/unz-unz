@@ -9,6 +9,7 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use unz_core::actions::{FORMAT_CHOICES, SettingsForm, suggested_library};
+use unz_core::config::KeyNotation;
 use unz_core::slskd_manager::Status;
 
 use crate::data::{AppData, ago};
@@ -22,6 +23,9 @@ pub struct SettingsPage {
     auto_threshold: Entity<InputState>,
     review_threshold: Entity<InputState>,
     bandcamp_browser: Entity<InputState>,
+    bpm_min: Entity<InputState>,
+    bpm_max: Entity<InputState>,
+    discogs_token: Entity<InputState>,
     /// The checkboxes, kept here until "Save".
     form: SettingsForm,
     /// The fields hold the saved values (filled once the data has loaded).
@@ -41,6 +45,13 @@ impl SettingsPage {
         let auto_threshold = input("85", window, cx);
         let review_threshold = input("60", window, cx);
         let bandcamp_browser = input("firefox", window, cx);
+        let bpm_min = input("85", window, cx);
+        let bpm_max = input("175", window, cx);
+        let discogs_token = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Discogs token (optional)")
+                .masked(true)
+        });
         let form = SettingsForm::from_settings(data.read(cx).settings());
         let subscriptions = vec![cx.observe(&data, |_, _, cx| cx.notify())];
         SettingsPage {
@@ -52,6 +63,9 @@ impl SettingsPage {
             auto_threshold,
             review_threshold,
             bandcamp_browser,
+            bpm_min,
+            bpm_max,
+            discogs_token,
             form,
             filled: false,
             _subscriptions: subscriptions,
@@ -84,6 +98,9 @@ impl SettingsPage {
             (&self.auto_threshold, format!("{:.0}", form.auto_threshold)),
             (&self.review_threshold, format!("{:.0}", form.review_threshold)),
             (&self.bandcamp_browser, form.bandcamp_browser.clone()),
+            (&self.bpm_min, format!("{}", form.bpm_min)),
+            (&self.bpm_max, format!("{}", form.bpm_max)),
+            (&self.discogs_token, form.discogs_token.clone()),
         ];
         for (input, value) in text {
             input.update(cx, |s, cx| s.set_value(value, window, cx));
@@ -111,6 +128,15 @@ impl SettingsPage {
         };
         form.auto_threshold = auto;
         form.review_threshold = review;
+        let (Some(lo), Some(hi)) = (number(&self.bpm_min, cx), number(&self.bpm_max, cx)) else {
+            self.data.update(cx, |d, cx| {
+                d.run(cx, |_, _| anyhow::bail!("the BPM range must be numbers"))
+            });
+            return;
+        };
+        form.bpm_min = lo;
+        form.bpm_max = hi;
+        form.discogs_token = self.discogs_token.read(cx).value().to_string();
         self.data.update(cx, |d, cx| d.save_settings(form, cx));
     }
 
@@ -340,6 +366,71 @@ impl Render for SettingsPage {
                     .child(div().w(px(80.)).child(Input::new(&self.review_threshold))),
             );
 
+        // ---- analysis and tags
+        let notation = |id: &'static str, label: &'static str, value: KeyNotation, cx: &mut Context<Self>| {
+            Checkbox::new(id)
+                .label(label)
+                .checked(self.form.key_notation == value)
+                .on_click(cx.listener(move |this, _: &bool, _, cx| {
+                    this.form.key_notation = value;
+                    cx.notify();
+                }))
+        };
+        let analysis = panel("Analysis and tags", cx)
+            .child(check(
+                "analysis",
+                "Analyze tracks: BPM, beat grid, key, energy, waveform and cue points",
+                form.analysis_enabled,
+                |f, v| f.analysis_enabled = v,
+                cx,
+            ))
+            .child(hint(
+                "Your BPM range: a tempo outside it is halved or doubled to fit (85-175 suits most dance music; \
+                 70-140 for slower music).",
+                cx,
+            ))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().w(px(80.)).child(Input::new(&self.bpm_min)))
+                    .child(hint("to", cx))
+                    .child(div().w(px(80.)).child(Input::new(&self.bpm_max))),
+            )
+            .child(hint("Write keys as:", cx))
+            .child(
+                h_flex()
+                    .gap_4()
+                    .child(notation("key-camelot", "Camelot (8A)", KeyNotation::Camelot, cx))
+                    .child(notation("key-musical", "Musical (Am)", KeyNotation::Musical, cx))
+                    .child(notation("key-open", "Open Key (1m)", KeyNotation::OpenKey, cx)),
+            )
+            .child(check(
+                "write-analysis",
+                "Write BPM, key and energy into the files' tags",
+                form.write_analysis,
+                |f, v| f.write_analysis = v,
+                cx,
+            ))
+            .child(check(
+                "online",
+                "Look up album, label, year, genre and cover online (MusicBrainz)",
+                form.online,
+                |f, v| f.online = v,
+                cx,
+            ))
+            .child(check(
+                "overwrite",
+                "Replace tags that already have a value (off: only fill empty ones)",
+                form.overwrite_tags,
+                |f, v| f.overwrite_tags = v,
+                cx,
+            ))
+            .child(hint(
+                "A Discogs token adds genres and styles (discogs.com → Settings → Developers → Generate token):",
+                cx,
+            ))
+            .child(Input::new(&self.discogs_token));
+
         // ---- Bandcamp
         let bandcamp = panel("Bandcamp", cx)
             .child(hint(
@@ -359,7 +450,14 @@ impl Render for SettingsPage {
             .pb_6()
             .child(account)
             .child(h_flex().gap_4().items_start().flex_wrap().child(library).child(quality))
-            .child(h_flex().gap_4().items_start().child(bandcamp).child(div().flex_1()))
+            .child(
+                h_flex()
+                    .gap_4()
+                    .items_start()
+                    .flex_wrap()
+                    .child(analysis)
+                    .child(bandcamp),
+            )
             .child(
                 h_flex()
                     .gap_3()

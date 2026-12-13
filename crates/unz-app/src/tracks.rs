@@ -11,6 +11,7 @@ use gpui_kit::component::table::{Column, ColumnSort, DataTable, TableDelegate, T
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use unz_core::analysis::key::Key;
 use unz_core::models::TrackStatus;
 use unz_core::normalize::fold;
 use unz_core::store::TrackRow;
@@ -178,6 +179,8 @@ impl TracksTable {
                 Column::new("play", "").width(40.),
                 Column::new("artist", "Artist").width(180.).sortable(),
                 Column::new("title", "Title").width(260.).sortable(),
+                Column::new("bpm", "BPM").width(64.).sortable(),
+                Column::new("key", "Key").width(54.).sortable(),
                 Column::new("status", "Status").width(110.).sortable(),
                 Column::new("quality", "File").width(140.).sortable(),
                 Column::new("sources", "From").width(130.),
@@ -239,8 +242,21 @@ impl TracksTable {
 }
 
 /// Orders two tracks by one column. Case-insensitive for text.
-fn compare(a: &TrackRow, b: &TrackRow, key: &str) -> Ordering {
-    let (a, b) = (&a.track, &b.track);
+fn compare(ra: &TrackRow, rb: &TrackRow, key: &str) -> Ordering {
+    // keys by Camelot number, then A before B: neighbours on the wheel sort together
+    let camelot = |r: &TrackRow| {
+        r.file
+            .key
+            .as_deref()
+            .and_then(Key::parse)
+            .map(|k| (k.camelot_number(), !k.minor))
+    };
+    match key {
+        "bpm" => return ra.file.bpm.unwrap_or(0.0).total_cmp(&rb.file.bpm.unwrap_or(0.0)),
+        "key" => return camelot(ra).cmp(&camelot(rb)),
+        _ => {}
+    }
+    let (a, b) = (&ra.track, &rb.track);
     match key {
         "artist" => a.artist.to_lowercase().cmp(&b.artist.to_lowercase()),
         "title" => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
@@ -326,6 +342,24 @@ impl TableDelegate for TracksTable {
             "artist" => div().child(t.artist.clone()).into_any_element(),
             "title" => div().child(t.full_title()).into_any_element(),
             "status" => status_chip(t.status, cx).into_any_element(),
+            "bpm" => div()
+                .text_color(muted)
+                .child(row.file.bpm.map(|b| format!("{b:.1}")).unwrap_or_default())
+                .into_any_element(),
+            "key" => {
+                let notation = self.data.read(cx).settings().analysis.key_notation;
+                div()
+                    .text_color(muted)
+                    .child(
+                        row.file
+                            .key
+                            .as_deref()
+                            .and_then(Key::parse)
+                            .map(|k| k.written(notation))
+                            .unwrap_or_default(),
+                    )
+                    .into_any_element()
+            }
             "quality" => h_flex()
                 .gap_1()
                 .text_color(muted)
@@ -416,6 +450,8 @@ impl TableDelegate for TracksTable {
                 "artist" => t.artist.clone(),
                 "title" => t.full_title(),
                 "status" => t.status.label().to_string(),
+                "bpm" => row.file.bpm.map(|b| format!("{b:.1}")).unwrap_or_default(),
+                "key" => row.file.key.clone().unwrap_or_default(),
                 "quality" => t.quality(),
                 "sources" => row.sources.join(", "),
                 "added" => t.created_at.format("%Y-%m-%d").to_string(),

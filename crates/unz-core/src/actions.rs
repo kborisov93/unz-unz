@@ -9,7 +9,7 @@ use chrono::NaiveDateTime;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Map, Value};
 
-use crate::config::{self, Settings};
+use crate::config::{self, KeyNotation, Settings};
 use crate::db::{format_time, now, parse_time};
 use crate::models::{Track, TrackStatus};
 use crate::sources::detect_kind;
@@ -454,6 +454,14 @@ pub struct SettingsForm {
     pub bandcamp_browser: String,
     pub check_downloads: bool,
     pub reject_fakes: bool,
+    pub analysis_enabled: bool,
+    pub bpm_min: f64,
+    pub bpm_max: f64,
+    pub key_notation: KeyNotation,
+    pub write_analysis: bool,
+    pub online: bool,
+    pub overwrite_tags: bool,
+    pub discogs_token: String,
 }
 
 impl SettingsForm {
@@ -477,6 +485,14 @@ impl SettingsForm {
             bandcamp_browser: s.bandcamp.cookies_from_browser.clone().unwrap_or_default(),
             check_downloads: s.quality.check_downloads,
             reject_fakes: s.quality.reject_fakes,
+            analysis_enabled: s.analysis.enabled,
+            bpm_min: s.analysis.bpm_min,
+            bpm_max: s.analysis.bpm_max,
+            key_notation: s.analysis.key_notation,
+            write_analysis: s.tagging.write_analysis,
+            online: s.tagging.online,
+            overwrite_tags: s.tagging.overwrite,
+            discogs_token: s.tagging.discogs_token.clone(),
         }
     }
 }
@@ -518,7 +534,10 @@ pub fn save_settings(conn: &Connection, before: &Settings, form: &SettingsForm) 
         .collect();
     std::fs::create_dir_all(&library)?;
     let browser = Some(form.bandcamp_browser.trim()).filter(|b| !b.is_empty());
-    let values: [(&str, Value); 12] = [
+    if !(40.0 <= form.bpm_min && form.bpm_min * 1.9 <= form.bpm_max && form.bpm_max <= 300.0) {
+        bail!("the BPM range must span almost a doubling (e.g. 85 to 175), within 40-300");
+    }
+    let values: [(&str, Value); 20] = [
         ("library_dir", library.display().to_string().into()),
         ("library.scan_dirs", scan_dirs.into()),
         ("library.skip_existing", form.skip_existing.into()),
@@ -531,6 +550,14 @@ pub fn save_settings(conn: &Connection, before: &Settings, form: &SettingsForm) 
         ("bandcamp.cookies_from_browser", browser.into()),
         ("quality.check_downloads", form.check_downloads.into()),
         ("quality.reject_fakes", form.reject_fakes.into()),
+        ("analysis.enabled", form.analysis_enabled.into()),
+        ("analysis.bpm_min", form.bpm_min.into()),
+        ("analysis.bpm_max", form.bpm_max.into()),
+        ("analysis.key_notation", serde_json::to_value(form.key_notation)?),
+        ("tagging.write_analysis", form.write_analysis.into()),
+        ("tagging.online", form.online.into()),
+        ("tagging.overwrite", form.overwrite_tags.into()),
+        ("tagging.discogs_token", form.discogs_token.trim().into()),
     ];
     for (key, value) in values {
         config::save(conn, key, value)?;

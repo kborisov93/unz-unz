@@ -11,6 +11,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use rusqlite::Connection;
+use unz_core::analysis::{self, key::Key};
 use unz_core::config::{self, Settings};
 use unz_core::db::Database;
 use unz_core::matcher::{AUDIO_EXTS, file_ext};
@@ -100,6 +101,14 @@ enum Command {
         track_id: i64,
         #[arg(long)]
         query: Option<String>,
+    },
+    /// Analyze audio: BPM, beat grid, key, energy and cue points.
+    Analyze {
+        /// Files to analyze (results are only printed); nothing given: the library (results are stored).
+        files: Vec<PathBuf>,
+        /// Afterwards, compare the library results with the BPM and key tags already in the files.
+        #[arg(long)]
+        compare: bool,
     },
     /// Check audio files for fakes (e.g. a FLAC made from an MP3) by their spectrum.
     Check {
@@ -226,6 +235,7 @@ fn run(command: Command) -> Result<i32> {
             println!("Ignored {} track(s).", track_ids.len());
             Ok(0)
         }
+        Command::Analyze { files, compare } => analyze(&db, &s, files, compare),
         Command::Check {
             files,
             pictures,
@@ -664,6 +674,135 @@ fn dur(seconds: Option<f64>) -> String {
 }
 
 /// Prints rows in aligned columns; very long cells are cut.
+fn analyze(db: &Database, s: &Settings, files: Vec<PathBuf>, compare: bool) -> Result<i32> {
+    let notation = s.analysis.key_notation;
+    let key = |k: Option<Key>| k.map_or("-".into(), |k| k.written(notation));
+    if !files.is_empty() {
+        let mut rows = Vec::new();
+        for path in &files {
+            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            match analysis::analyze_file(path, &s.analysis) {
+                Ok(a) => rows.push(vec![
+                    name,
+                    a.bpm.map_or("-".into(), |b| format!("{b:.2}")),
+                    key(a.key),
+                    a.energy.to_string(),
+                    a.grid_offset_s.map_or("-".into(), |g| format!("{g:.3}s")),
+                    a.cues
+                        .iter()
+                        .map(|c| match c.hot_letter() {
+                            Some(l) => format!("{l} {}", clock(c.time_s)),
+                            None => format!("{} {}", c.label, clock(c.time_s)),
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                ]),
+                Err(e) => rows.push(vec![name, "error".into(), format!("{e:#}")]),
+            }
+        }
+        table(&["file", "bpm", "key", "energy", "first 1", "cues"], rows);
+        return Ok(0);
+    }
+
+    let conn = db.connect()?;
+    let mut settings = s.clone();
+    settings.analysis.enabled = true;
+    let mut done = 0;
+    let started = std::time::Instant::now();
+    while let Some(path) = analysis::next_unprocessed(&conn, &settings)? {
+        let result = analysis::process(&conn, &path, &settings)?;
+        done += 1;
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        match result.analysis {
+            Some(a) => println!(
+                "{name}: {} BPM, {}, energy {}",
+                a.bpm.map_or("-".into(), |b| format!("{b:.2}")),
+                key(a.key),
+                a.energy
+            ),
+            None => println!("{name}: could not be read"),
+        }
+    }
+    println!("{done} analyzed in {:.0}s", started.elapsed().as_secs_f64());
+    if compare {
+        compare_with_tags(&conn)?;
+    }
+    Ok(0)
+}
+
+/// How often our BPM and key agree with the ones already in the files' tags.
+fn compare_with_tags(conn: &Connection) -> Result<()> {
+    let mut stmt = conn.prepare(
+        "SELECT l.path, l.tags, a.bpm, a.key FROM library_files l JOIN file_analysis a ON a.path = l.path
+         WHERE a.version > 0",
+    )?;
+    type Row = (String, Option<String>, Option<f64>, Option<String>); // path, tags, bpm, key
+    let rows: Vec<Row> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let (mut bpm_n, mut bpm_ok, mut bpm_octave) = (0, 0, 0);
+    let (mut key_n, mut key_ok, mut key_near) = (0, 0, 0);
+    let mut misses = Vec::new();
+    for (path, tags, bpm, our_key) in rows {
+        let tags: serde_json::Map<String, serde_json::Value> =
+            tags.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let tag = |name: &str| tags.get(name).and_then(|v| v.as_str()).map(str::to_string);
+        let name = Path::new(&path)
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        if let (Some(theirs), Some(ours)) = (tag("bpm").and_then(|b| b.trim().parse::<f64>().ok()), bpm)
+            && theirs > 0.0
+        {
+            bpm_n += 1;
+            if (theirs - ours).abs() <= 0.5 {
+                bpm_ok += 1;
+            } else if (theirs * 2.0 - ours).abs() <= 1.0 || (theirs / 2.0 - ours).abs() <= 0.5 {
+                bpm_octave += 1;
+            } else {
+                misses.push(format!("{name}: BPM {ours:.2}, tag says {theirs}"));
+            }
+        }
+        if let (Some(theirs), Some(ours)) = (
+            tag("initialkey").or(tag("key")).and_then(|k| Key::parse(&k)),
+            our_key.as_deref().and_then(Key::parse),
+        ) {
+            key_n += 1;
+            let (a, b) = (theirs.camelot_number() as i32, ours.camelot_number() as i32);
+            if theirs == ours {
+                key_ok += 1;
+            } else if (a == b) || (a - b).rem_euclid(12) == 1 || (b - a).rem_euclid(12) == 1 {
+                key_near += 1; // relative major/minor or a fifth away: mixes, but not the same
+                misses.push(format!(
+                    "{name}: key {}, tag says {} (close)",
+                    ours.camelot(),
+                    theirs.camelot()
+                ));
+            } else {
+                misses.push(format!("{name}: key {}, tag says {}", ours.camelot(), theirs.camelot()));
+            }
+        }
+    }
+    let pct = |a: i32, n: i32| if n == 0 { 0.0 } else { 100.0 * a as f64 / n as f64 };
+    for m in &misses {
+        println!("  {m}");
+    }
+    println!(
+        "BPM: {bpm_ok}/{bpm_n} within 0.5 ({:.0}%), {bpm_octave} at half or double",
+        pct(bpm_ok, bpm_n)
+    );
+    println!(
+        "Key: {key_ok}/{key_n} the same ({:.0}%), {key_near} a neighbour on the Camelot wheel",
+        pct(key_ok, key_n)
+    );
+    Ok(())
+}
+
+fn clock(secs: f64) -> String {
+    format!("{}:{:02}", (secs / 60.0) as u64, secs as u64 % 60)
+}
+
 fn check(db: &Database, s: &Settings, files: Vec<PathBuf>, pictures: bool, problems: bool) -> Result<i32> {
     let conn = db.connect()?;
     let from_library = files.is_empty();

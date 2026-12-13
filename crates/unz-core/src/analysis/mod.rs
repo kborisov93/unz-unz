@@ -1,0 +1,231 @@
+//! What a DJ wants to know about a track before playing it: tempo and beat grid,
+//! key, energy, a waveform, and where to put cue points. Everything runs on one
+//! decode of the file, at about 22 kHz (half of CD quality, plenty for rhythm
+//! and pitch, and twice as fast).
+//!
+//! The worker analyzes library files one at a time in the background; results
+//! go into the `file_analysis` table next to the spectrum check (`quality.rs`).
+
+pub mod cues;
+pub mod energy;
+pub mod key;
+pub mod tempo;
+pub mod waveform;
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context as _, Result};
+use rusqlite::{Connection, OptionalExtension as _, params};
+
+use crate::config::{AnalysisSettings, Settings};
+use crate::db::{format_time, now};
+use crate::decode::{Mono, decode_mono, downsample};
+use crate::library_index::{mtime, read_audio};
+use crate::quality;
+use cues::Cue;
+use key::Key;
+use waveform::Waveform;
+
+/// Bumped when the analysis changes enough that old results should be redone.
+pub const VERSION: i64 = 1;
+
+#[derive(Debug, Clone)]
+pub struct Analysis {
+    pub duration_s: f64,
+    /// `None` for beatless audio (ambient, speech).
+    pub bpm: Option<f64>,
+    /// The first downbeat ("1" of a bar), in seconds from the start.
+    pub grid_offset_s: Option<f64>,
+    pub key: Option<Key>,
+    pub energy: u8,
+    pub loudness_db: f64,
+    pub waveform: Waveform,
+    pub cues: Vec<Cue>,
+}
+
+/// Analyzes decoded audio (any sample rate).
+pub fn analyze(audio: &Mono, settings: &AnalysisSettings) -> Analysis {
+    let factor = ((audio.rate as f64 / 22_050.0).round() as usize).max(1);
+    let audio = downsample(audio, factor);
+    let onsets = tempo::onsets(&audio);
+    let grid = tempo::grid(&onsets, settings.bpm_min, settings.bpm_max);
+    let downbeat = grid.map(|g| tempo::downbeat(&audio, g));
+    let key = key::detect(&key::chroma(&audio)).map(|(k, _)| k);
+    let loudness_db = energy::loudness_db(&audio);
+    let waveform = waveform::compute(&audio);
+    let energy = energy::rating(loudness_db, &onsets, &waveform);
+    let cues = match (grid, downbeat) {
+        (Some(g), Some(d)) => cues::place(&audio, g.bpm, d),
+        _ => Vec::new(),
+    };
+    Analysis {
+        duration_s: audio.duration_s(),
+        bpm: grid.map(|g| g.bpm),
+        grid_offset_s: downbeat,
+        key,
+        energy,
+        loudness_db,
+        waveform,
+        cues,
+    }
+}
+
+/// Stores the analysis of a library file, keeping its spectrum check.
+pub fn store(conn: &Connection, path: &Path, a: &Analysis) -> Result<()> {
+    let path = std::fs::canonicalize(path)?;
+    let meta = std::fs::metadata(&path)?;
+    conn.execute(
+        "INSERT INTO file_analysis (path, size, mtime, version, analyzed_at, error, duration_s, bpm, grid_offset_s,
+             key, energy, loudness, waveform, cues)
+         VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+         ON CONFLICT(path) DO UPDATE SET
+             quality = CASE WHEN size = excluded.size AND mtime = excluded.mtime THEN quality ELSE NULL END,
+             size = excluded.size, mtime = excluded.mtime, version = excluded.version,
+             analyzed_at = excluded.analyzed_at, error = NULL, duration_s = excluded.duration_s,
+             bpm = excluded.bpm, grid_offset_s = excluded.grid_offset_s, key = excluded.key,
+             energy = excluded.energy, loudness = excluded.loudness, waveform = excluded.waveform,
+             cues = excluded.cues",
+        params![
+            path.to_string_lossy(),
+            meta.len() as i64,
+            mtime(&meta),
+            VERSION,
+            format_time(now()),
+            a.duration_s,
+            a.bpm,
+            a.grid_offset_s,
+            a.key.map(|k| k.camelot()),
+            a.energy,
+            a.loudness_db,
+            a.waveform.to_bytes(),
+            serde_json::to_string(&a.cues)?,
+        ],
+    )?;
+    Ok(())
+}
+
+/// Records that a file couldn't be read, so it isn't tried again until it changes.
+fn store_error(conn: &Connection, path: &Path, error: &str) -> Result<()> {
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let meta = std::fs::metadata(&path);
+    conn.execute(
+        "INSERT INTO file_analysis (path, size, mtime, version, analyzed_at, quality, quality_note, error)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'error', ?6, ?6)
+         ON CONFLICT(path) DO UPDATE SET size = excluded.size, mtime = excluded.mtime, version = excluded.version,
+             analyzed_at = excluded.analyzed_at, quality = 'error', quality_note = excluded.quality_note,
+             error = excluded.error",
+        params![
+            path.to_string_lossy(),
+            meta.as_ref().map_or(0, |m| m.len() as i64),
+            meta.as_ref().map_or(0.0, mtime),
+            VERSION,
+            format_time(now()),
+            error,
+        ],
+    )?;
+    Ok(())
+}
+
+/// What processing one file did.
+#[derive(Debug, Default)]
+pub struct Processed {
+    pub quality: Option<quality::Report>,
+    pub analysis: Option<Analysis>,
+}
+
+/// Decodes a file once, and runs the spectrum check and/or the analysis on it,
+/// as `settings` ask. Results are stored; a file that can't be read is stored as
+/// an error.
+pub fn process(conn: &Connection, path: &Path, settings: &Settings) -> Result<Processed> {
+    let audio = match decode_mono(path, None) {
+        Ok(a) => a,
+        Err(e) => {
+            store_error(conn, path, &format!("{e:#}"))?;
+            return Ok(Processed::default());
+        }
+    };
+    let mut done = Processed::default();
+    if settings.analysis.enabled {
+        let a = analyze(&audio, &settings.analysis);
+        store(conn, path, &a)?;
+        done.analysis = Some(a);
+    }
+    if settings.quality.check_downloads {
+        let info = read_audio(path);
+        let codec = info.as_ref().map_or_else(
+            || {
+                path.extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or_default()
+                    .to_lowercase()
+            },
+            |i| i.codec.clone(),
+        );
+        let report = quality::judge(&audio, &codec, info.and_then(|i| i.bitrate));
+        quality::store(conn, path, &report)?;
+        let picture = quality::spectrogram_path(&settings.data_dir(), path);
+        if let Err(e) = quality::save_spectrogram(&audio, &picture) {
+            log::debug!("spectrogram of {}: {e:#}", path.display());
+        }
+        done.quality = Some(report);
+    }
+    Ok(done)
+}
+
+/// The next library file that still needs the spectrum check or the analysis
+/// (newest files first).
+pub fn next_unprocessed(conn: &Connection, settings: &Settings) -> Result<Option<PathBuf>> {
+    let path: Option<String> = conn
+        .query_row(
+            "SELECT l.path FROM library_files l LEFT JOIN file_analysis a ON a.path = l.path
+             WHERE a.path IS NULL OR a.size != l.size OR a.mtime != l.mtime
+                OR (a.error IS NULL AND ((?1 AND a.quality IS NULL) OR (?2 AND a.version < ?3)))
+             ORDER BY l.id DESC LIMIT 1",
+            params![settings.quality.check_downloads, settings.analysis.enabled, VERSION],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(path.map(PathBuf::from))
+}
+
+/// Decodes and analyzes one file without storing anything (for `unz analyze FILE`).
+pub fn analyze_file(path: &Path, settings: &AnalysisSettings) -> Result<Analysis> {
+    let audio = decode_mono(path, None).with_context(|| format!("reading {}", path.display()))?;
+    Ok(analyze(&audio, settings))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Database;
+    use crate::decode::write_wav;
+
+    #[test]
+    fn processes_library_files_one_at_a_time() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let conn = Database::memory()?;
+        let audio = tempo::tests::techno(128.0, 0.25, 40.0, 44_100);
+        let path = dir.path().join("loop.wav");
+        write_wav(&path, 44_100, &audio.samples)?;
+        crate::library_index::add_file(&conn, &path)?;
+        let settings = Settings {
+            db_path: dir.path().join("unz.db"),
+            ..Default::default()
+        };
+
+        let next = next_unprocessed(&conn, &settings)?.expect("one file to do");
+        let done = process(&conn, &next, &settings)?;
+        let a = done.analysis.unwrap();
+        assert_eq!(a.bpm, Some(128.0));
+        assert_eq!(done.quality.unwrap().verdict, quality::Verdict::Ok);
+        assert_eq!(next_unprocessed(&conn, &settings)?, None);
+
+        let stored = crate::store::file_analysis(&conn, &path.to_string_lossy())?.unwrap();
+        assert_eq!((stored.version, stored.bpm), (VERSION, Some(128.0)));
+        assert_eq!(stored.quality.as_deref(), Some("ok"));
+        assert!(Waveform::from_bytes(&stored.waveform.unwrap()).unwrap().slices.len() > 5_000);
+        let cues: Vec<Cue> = serde_json::from_str(&stored.cues.unwrap())?;
+        assert!(cues.iter().any(|c| c.hot == Some(0)));
+        Ok(())
+    }
+}

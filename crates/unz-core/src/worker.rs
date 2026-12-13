@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use chrono::NaiveDateTime;
 
+use crate::analysis;
 use crate::config::Settings;
 use crate::db::{Database, now};
 use crate::library_index;
@@ -214,13 +215,16 @@ fn run(
             if pipe.playlists_dirty {
                 pipe.write_playlists()?;
             }
-            // one library file per tick: the spectrum check (and later the analysis)
-            if settings.quality.check_downloads
-                && let Some(path) = quality::next_unchecked(pipe.conn())?
-                && let Some(report) = quality::check_and_store(pipe.conn(), &path, &settings.data_dir())?
-                && report.verdict == quality::Verdict::Fake
+            // one library file per tick: the spectrum check and the analysis
+            if (settings.quality.check_downloads || settings.analysis.enabled)
+                && let Some(path) = analysis::next_unprocessed(pipe.conn(), &settings)?
             {
-                log::info!("{} looks fake: {}", path.display(), report.note);
+                let done = analysis::process(pipe.conn(), &path, &settings)?;
+                if let Some(report) = done.quality
+                    && report.verdict == quality::Verdict::Fake
+                {
+                    log::info!("{} looks fake: {}", path.display(), report.note);
+                }
             }
             Ok(())
         })();

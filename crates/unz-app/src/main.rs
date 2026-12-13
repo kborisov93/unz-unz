@@ -16,6 +16,7 @@ mod settings_page;
 mod sources;
 mod track_page;
 mod tracks;
+mod waveform_view;
 mod workspace;
 
 use anyhow::Result;

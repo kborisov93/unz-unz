@@ -167,6 +167,12 @@ a failed download moves on to the next candidate; with none left the track backs
   the next candidate downloaded (Settings → Quality; "Download anyway" keeps it). Library files are
   checked in the background and only marked. The track page shows the spectrogram;
   `unz check [FILES]` checks from the command line.
+- **Analysis** (`crates/unz-core/src/analysis/`): the worker analyzes every library file in the
+  background (about 1 s each): tempo and beat grid, key (Camelot, musical or Open Key), energy 1-10,
+  a 3-band waveform, and cue points at phrase changes (hot cue A start, B drop, C mix out, plus memory
+  cues and an 8-bar intro loop). The track page shows it all; `unz analyze --compare` checks the
+  results against BPM/key tags your files already have. On a test library BPM matched 87% (plus 5%
+  at half/double tempo); keys matched 44% exactly and most others were a Camelot neighbour.
 - **Metadata**: each source item keeps its position in the list and what the source says about it.
   Each imported track keeps its codec, bit depth, sample rate, size, tags and Soulseek origin.
 - **Tags**: a file's own tags are kept. unz-unz fills in missing artist/title and adds

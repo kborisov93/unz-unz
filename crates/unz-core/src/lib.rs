@@ -5,6 +5,7 @@
 
 pub mod actions;
 pub mod activity;
+pub mod analysis;
 pub mod bandcamp;
 pub mod config;
 pub mod db;

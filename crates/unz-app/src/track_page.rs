@@ -12,11 +12,13 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::Value;
 use unz_core::actions::{self, CandidateRow, TrackDetail};
+use unz_core::analysis::{self, cues::Cue, key::Key, waveform::Waveform};
 use unz_core::models::TrackStatus;
 use unz_core::quality;
 
 use crate::data::{AppData, ago, duration, local_time, size, status_chip};
 use crate::player::PlayerBar;
+use crate::waveform_view::waveform;
 
 /// Asks the workspace to go back to the page you came from.
 pub struct GoBack;
@@ -704,10 +706,105 @@ impl Render for TrackPage {
             }))
         });
 
+        // ---- analysis: tempo, key, energy, waveform, cues
+        let notation = self.data.read(cx).settings().analysis.key_notation;
+        let analysis = t.local_path.clone().map(|path| {
+            let done = detail.analysis.as_ref().filter(|a| a.version > 0);
+            let analyze = Button::new("analyze")
+                .label(if done.is_some() { "Analyze again" } else { "Analyze now" })
+                .small()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let path = PathBuf::from(&path);
+                    this.data.update(cx, |d, cx| {
+                        d.run(cx, move |db, settings| {
+                            let mut settings = settings.clone();
+                            settings.analysis.enabled = true;
+                            analysis::process(&db.connect()?, &path, &settings)?;
+                            Ok(Some("Analyzed.".into()))
+                        })
+                    });
+                }));
+            let Some(a) = done else {
+                return panel(cx).child(
+                    h_flex()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_sm()
+                                .text_color(theme.muted_foreground)
+                                .child("Not analyzed yet. The worker analyzes library files in the background."),
+                        )
+                        .child(analyze),
+                );
+            };
+            let key = a.key.as_deref().and_then(Key::parse);
+            let mut facts = vec![
+                a.bpm.map_or("no steady beat".into(), |b| format!("{b:.2} BPM")),
+                key.map_or("key unknown".into(), |k| {
+                    let written = k.written(notation);
+                    if written == k.musical() {
+                        written
+                    } else {
+                        format!("{written} ({})", k.musical())
+                    }
+                }),
+            ];
+            if let Some(e) = a.energy {
+                facts.push(format!("energy {e}/10"));
+            }
+            if let Some(l) = a.loudness {
+                facts.push(format!("loudness {l:.1} dB"));
+            }
+            if let Some(g) = a.grid_offset_s {
+                facts.push(format!("first downbeat at {g:.3} s"));
+            }
+            let cues: Vec<Cue> = a
+                .cues
+                .as_deref()
+                .and_then(|c| serde_json::from_str(c).ok())
+                .unwrap_or_default();
+            let wave = a.waveform.as_deref().and_then(Waveform::from_bytes).unwrap_or_default();
+            let duration = a.duration_s.unwrap_or_default();
+            let bar = a.bpm.map(|b| 240.0 / b);
+            let cue_rows = cues.iter().map(|c| {
+                let what = match (c.hot_letter(), c.loop_s) {
+                    (Some(l), _) => format!("Hot cue {l}"),
+                    (None, Some(len)) => match bar {
+                        Some(bar) => format!("Loop, {:.0} bars", len / bar),
+                        None => "Loop".into(),
+                    },
+                    (None, None) => "Memory cue".into(),
+                };
+                h_flex()
+                    .gap_3()
+                    .text_sm()
+                    .child(div().w(px(60.)).child(duration_text(c.time_s)))
+                    .child(div().w(px(120.)).text_color(theme.muted_foreground).child(what))
+                    .child(div().child(c.label.clone()))
+            });
+            panel(cx)
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .child(div().flex_1().text_sm().child(facts.join(" · ")))
+                        .child(analyze),
+                )
+                .child(waveform(&wave, &cues, duration, 90.0, cx))
+                .children(cue_rows)
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("Cue points are placed automatically at phrase changes; check them by ear."),
+                )
+        });
+
         v_flex()
             .gap_3()
             .pb_6()
             .child(top)
+            .when_some(analysis, |col, a| col.child(heading("Analysis")).child(a))
             .when_some(file, |col, file| col.child(heading("File")).child(file))
             .children(site_info)
             .child(edit)
@@ -731,4 +828,9 @@ fn site_name(kind: unz_core::models::SourceKind) -> &'static str {
         unz_core::models::SourceKind::Soundcloud => "SoundCloud",
         unz_core::models::SourceKind::BandcampWishlist => "Bandcamp",
     }
+}
+
+/// "3:07" from seconds.
+fn duration_text(secs: f64) -> String {
+    format!("{}:{:02}", (secs / 60.0) as u64, secs as u64 % 60)
 }
