@@ -227,10 +227,11 @@ fn run(
                 {
                     log::warn!("could not tag {}: {e:#}", path.display());
                 }
-                if let Some(report) = done.quality
-                    && report.verdict == quality::Verdict::Fake
-                {
-                    log::info!("{} looks fake: {}", path.display(), report.note);
+                if let Some(report) = &done.quality {
+                    if report.verdict != quality::Verdict::Ok {
+                        log::info!("{}: {}", path.display(), report.note);
+                    }
+                    crate::pipeline::grade_file(pipe.conn(), &settings, &path, report)?;
                 }
             }
             // one online lookup per tick (MusicBrainz allows one request a second)

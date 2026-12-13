@@ -147,6 +147,9 @@ enum Command {
     /// Put the library on a USB stick for Pioneer players (no Rekordbox needed).
     #[command(subcommand)]
     Usb(UsbCommand),
+    /// Files that sound worse than they should, and the hunt for better versions.
+    #[command(subcommand)]
+    Quality(QualityCommand),
     /// Check audio files for fakes (e.g. a FLAC made from an MP3) by their spectrum.
     Check {
         /// Files to check; nothing given: every file in the library.
@@ -157,6 +160,27 @@ enum Command {
         /// Show only suspect and fake files.
         #[arg(long)]
         problems: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum QualityCommand {
+    /// Tracks whose file sounds bad, and those still looking for a better one.
+    List,
+    /// Search again for better versions (new people share files all the time).
+    Retry {
+        /// These tracks (by number).
+        track_ids: Vec<i64>,
+        /// Every flagged track.
+        #[arg(long)]
+        all_flagged: bool,
+    },
+    /// Put a flagged track on USB sticks anyway (the flag stays).
+    Accept {
+        track_ids: Vec<i64>,
+        /// Take it back: keep it off sticks again.
+        #[arg(long)]
+        undo: bool,
     },
 }
 
@@ -340,8 +364,15 @@ fn run(command: Command) -> Result<i32> {
                 report.kept,
                 report.removed
             );
+            if report.held_back > 0 {
+                println!(
+                    "{} low-quality tracks left off (see `unz quality list`; `unz quality accept` puts one on).",
+                    report.held_back
+                );
+            }
             Ok(0)
         }
+        Command::Quality(cmd) => quality_command(&db.connect()?, cmd),
         Command::Usb(UsbCommand::Drives) => {
             let drives = rekordbox::usb::drives();
             if drives.is_empty() {
@@ -1111,6 +1142,7 @@ fn check(db: &Database, s: &Settings, files: Vec<PathBuf>, pictures: bool, probl
             Ok((report, audio)) => {
                 if from_library {
                     quality::store(&conn, path, &report)?;
+                    unz_core::pipeline::grade_file(&conn, s, path, &report)?;
                 }
                 if pictures {
                     quality::save_spectrogram(&audio, &quality::spectrogram_path(&data_dir, path))?;
@@ -1120,12 +1152,18 @@ fn check(db: &Database, s: &Settings, files: Vec<PathBuf>, pictures: bool, probl
                 } else if problems {
                     continue;
                 }
-                rows.push(vec![report.verdict.as_str().into(), name, report.note]);
+                let grade = report.grade(s.quality.audible_khz);
+                rows.push(vec![
+                    report.verdict.as_str().into(),
+                    grade.as_str().into(),
+                    name,
+                    report.note,
+                ]);
             }
-            Err(e) => rows.push(vec!["error".into(), name, format!("{e:#}")]),
+            Err(e) => rows.push(vec!["error".into(), String::new(), name, format!("{e:#}")]),
         }
     }
-    table(&["verdict", "file", "note"], rows);
+    table(&["verdict", "sounds", "file", "note"], rows);
     println!("{} checked, {bad} suspect or fake", files.len());
     Ok(0)
 }
@@ -1153,5 +1191,62 @@ fn table(headers: &[&str], rows: impl IntoIterator<Item = Vec<String>>) {
     line(headers.iter().map(|h| h.to_string()).collect());
     for row in rows {
         line(row);
+    }
+}
+
+fn quality_command(conn: &rusqlite::Connection, cmd: QualityCommand) -> Result<i32> {
+    match cmd {
+        QualityCommand::List => {
+            let ids: Vec<i64> = conn
+                .prepare(
+                    "SELECT id FROM tracks WHERE quality_grade = 'audible' OR quality_search IN ('upgrading', 'recheck')
+                     ORDER BY artist, title",
+                )?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            if ids.is_empty() {
+                println!("Nothing: every checked file sounds as it should.");
+            }
+            for id in ids {
+                let Some(t) = unz_core::store::track(conn, id)? else {
+                    continue;
+                };
+                let what = match t.quality_search.as_deref() {
+                    Some("upgrading") => "trying other files",
+                    Some("recheck") => "searching again",
+                    _ if t.quality_accepted => "low quality, accepted",
+                    _ => "low quality",
+                };
+                println!("{id:5}  {what:22}  {} - {}", t.artist, t.full_title());
+            }
+            Ok(0)
+        }
+        QualityCommand::Retry { track_ids, all_flagged } => {
+            let mut ids = track_ids;
+            if all_flagged {
+                ids.extend(actions::flagged_tracks(conn)?);
+            }
+            if ids.is_empty() {
+                bail!("give track numbers, or --all-flagged");
+            }
+            let n = actions::look_for_better(conn, &ids)?;
+            println!("{n} tracks will be searched again (the worker does it: `unz run` or the app).");
+            Ok(0)
+        }
+        QualityCommand::Accept { track_ids, undo } => {
+            for id in &track_ids {
+                actions::accept_quality(conn, *id, !undo)?;
+            }
+            println!(
+                "{} tracks {}.",
+                track_ids.len(),
+                if undo {
+                    "kept off sticks again"
+                } else {
+                    "will go on sticks"
+                }
+            );
+            Ok(0)
+        }
     }
 }

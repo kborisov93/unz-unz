@@ -347,8 +347,42 @@ pub fn library_stats(conn: &Connection) -> Result<(i64, Vec<(String, i64)>)> {
 pub fn download_anyway(conn: &Connection, track_id: i64) -> Result<()> {
     conn.execute(
         "UPDATE tracks SET force_download = 1, status = 'new', next_attempt_at = NULL, error = NULL, attempts = 0,
-             local_path = NULL, updated_at = ?1 WHERE id = ?2",
+             local_path = NULL, quality_grade = NULL, quality_search = NULL, updated_at = ?1 WHERE id = ?2",
         params![format_time(now()), track_id],
+    )?;
+    Ok(())
+}
+
+/// Looks again for better versions of these tracks: a fresh search first, then
+/// the new files one by one. Returns how many tracks will be searched.
+pub fn look_for_better(conn: &Connection, track_ids: &[i64]) -> Result<usize> {
+    let mut n = 0;
+    for id in track_ids {
+        n += conn.execute(
+            "UPDATE tracks SET quality_search = 'recheck', updated_at = ?1
+             WHERE id = ?2 AND local_path IS NOT NULL",
+            params![format_time(now()), id],
+        )?;
+    }
+    Ok(n)
+}
+
+/// Tracks whose file sounds bad, with no better version found (accepted or not).
+pub fn flagged_tracks(conn: &Connection) -> Result<Vec<i64>> {
+    Ok(conn
+        .prepare(&format!(
+            "SELECT id FROM tracks WHERE {} ORDER BY artist, title",
+            store::FLAGGED
+        ))?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// "Put it on sticks anyway" for a flagged track (the flag stays), or take that back.
+pub fn accept_quality(conn: &Connection, track_id: i64, accepted: bool) -> Result<()> {
+    conn.execute(
+        "UPDATE tracks SET quality_accepted = ?1, updated_at = ?2 WHERE id = ?3",
+        params![accepted, format_time(now()), track_id],
     )?;
     Ok(())
 }
@@ -453,7 +487,8 @@ pub struct SettingsForm {
     pub review_threshold: f64,
     pub bandcamp_browser: String,
     pub check_downloads: bool,
-    pub reject_fakes: bool,
+    pub look_for_better: bool,
+    pub prefer_real_lossless: bool,
     pub analysis_enabled: bool,
     pub bpm_min: f64,
     pub bpm_max: f64,
@@ -484,7 +519,8 @@ impl SettingsForm {
             review_threshold: s.matching.review_threshold,
             bandcamp_browser: s.bandcamp.cookies_from_browser.clone().unwrap_or_default(),
             check_downloads: s.quality.check_downloads,
-            reject_fakes: s.quality.reject_fakes,
+            look_for_better: s.quality.look_for_better,
+            prefer_real_lossless: s.quality.prefer_real_lossless,
             analysis_enabled: s.analysis.enabled,
             bpm_min: s.analysis.bpm_min,
             bpm_max: s.analysis.bpm_max,
@@ -537,7 +573,7 @@ pub fn save_settings(conn: &Connection, before: &Settings, form: &SettingsForm) 
     if !(40.0 <= form.bpm_min && form.bpm_min * 1.9 <= form.bpm_max && form.bpm_max <= 300.0) {
         bail!("the BPM range must span almost a doubling (e.g. 85 to 175), within 40-300");
     }
-    let values: [(&str, Value); 20] = [
+    let values: [(&str, Value); 21] = [
         ("library_dir", library.display().to_string().into()),
         ("library.scan_dirs", scan_dirs.into()),
         ("library.skip_existing", form.skip_existing.into()),
@@ -549,7 +585,8 @@ pub fn save_settings(conn: &Connection, before: &Settings, form: &SettingsForm) 
         ("match.review_threshold", form.review_threshold.into()),
         ("bandcamp.cookies_from_browser", browser.into()),
         ("quality.check_downloads", form.check_downloads.into()),
-        ("quality.reject_fakes", form.reject_fakes.into()),
+        ("quality.look_for_better", form.look_for_better.into()),
+        ("quality.prefer_real_lossless", form.prefer_real_lossless.into()),
         ("analysis.enabled", form.analysis_enabled.into()),
         ("analysis.bpm_min", form.bpm_min.into()),
         ("analysis.bpm_max", form.bpm_max.into()),

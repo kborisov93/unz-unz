@@ -7,10 +7,17 @@
 //! needs_review --pick (in the app)--> downloading
 //! ```
 //!
+//! An imported file that sounds worse than it should (see `quality::Grade`) stays
+//! in, and the track's `quality_search` becomes "upgrading": the other candidates
+//! are downloaded one by one, and one that sounds better replaces the file. When
+//! none are left it is "exhausted"; an audible one is then flagged and kept off
+//! USB sticks until accepted. "recheck" asks for a fresh search first.
+//!
 //! No transaction is held across a network call, so the app and the `unz`
 //! command can share the SQLite file while this runs.
 
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -423,31 +430,7 @@ impl<S: Soulseek> Pipeline<S> {
         tx.execute("DELETE FROM candidates WHERE track_id = ?1 AND failed = 0", [track_id])?;
         let created = format_time(now());
         for f in ok.iter().chain(&near) {
-            tx.execute(
-                "INSERT INTO candidates (track_id, query, username, filename, size, ext, bitrate, bit_depth,
-                     sample_rate, length_s, peer_free_slot, peer_queue, peer_speed, score, score_detail,
-                     reject_reason, failed, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, 0, ?17)",
-                params![
-                    track_id,
-                    f.query,
-                    f.username,
-                    f.file.filename,
-                    f.file.size,
-                    f.ext,
-                    f.file.bit_rate,
-                    f.file.bit_depth,
-                    f.file.sample_rate,
-                    f.file.length.map(|l| l as f64),
-                    f.free_slot,
-                    f.queue,
-                    f.speed,
-                    f.score,
-                    f.detail,
-                    f.reject,
-                    created,
-                ],
-            )?;
+            insert_candidate(&tx, track_id, f, &created)?;
         }
         let top = ok.first().map_or(0.0, |f| f.score);
         let status = if top >= m.auto_threshold {
@@ -504,7 +487,21 @@ impl<S: Soulseek> Pipeline<S> {
                     |r| r.get(0),
                 )
                 .optional()?;
-            let Some(track_id) = next else { return Ok(started) };
+            let Some(track_id) = next else {
+                // nothing new to get: try a better version of a track that is in
+                let Some((track_id, grade)) = self.next_upgrade()? else {
+                    return Ok(started);
+                };
+                match upgrade_candidate(&self.conn, &self.settings, track_id, grade)? {
+                    None => settle_quality(&self.conn, &self.settings, track_id, grade)?,
+                    Some(candidate_id) => {
+                        if self.queue(track_id, candidate_id, Purpose::Upgrade)? {
+                            started += 1;
+                        }
+                    }
+                }
+                continue;
+            };
             match best_candidate(&self.conn, track_id, self.settings.matching.auto_threshold)? {
                 None => after_failure(&self.conn, &self.settings, track_id)?,
                 Some(candidate_id) => {
@@ -516,8 +513,31 @@ impl<S: Soulseek> Pipeline<S> {
         }
     }
 
+    /// An imported track looking for a better version, with no download running.
+    fn next_upgrade(&self) -> Result<Option<(i64, Option<quality::Grade>)>> {
+        let row: Option<(i64, Option<String>)> = self
+            .conn
+            .query_row(
+                "SELECT id, quality_grade FROM tracks t
+                 WHERE quality_search = 'upgrading' AND status = 'imported'
+                   AND NOT EXISTS (SELECT 1 FROM downloads d
+                                   WHERE d.track_id = t.id AND d.state IN ('queued', 'in_progress'))
+                 ORDER BY updated_at LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        Ok(row.map(|(id, grade)| (id, grade.as_deref().and_then(quality::Grade::parse))))
+    }
+
     /// Queues one specific candidate (also used when you pick a file in the app).
     pub fn download_candidate(&mut self, track_id: i64, candidate_id: i64) -> Result<bool> {
+        self.queue(track_id, candidate_id, Purpose::Get)
+    }
+
+    /// Queues a candidate. An upgrade leaves the track as it is ("imported"): the
+    /// file it has stays until a better one arrives.
+    fn queue(&mut self, track_id: i64, candidate_id: i64, purpose: Purpose) -> Result<bool> {
         let (username, filename, size): (String, String, i64) = self
             .conn
             .query_row(
@@ -539,12 +559,22 @@ impl<S: Soulseek> Pipeline<S> {
         }
         let t = format_time(now());
         self.conn.execute(
-            "INSERT INTO downloads (track_id, candidate_id, state, progress, last_progress_at, started_at)
-             VALUES (?1, ?2, 'queued', 0, ?3, ?3)",
-            params![track_id, candidate_id, t],
+            "INSERT INTO downloads (track_id, candidate_id, state, progress, last_progress_at, started_at, purpose)
+             VALUES (?1, ?2, 'queued', 0, ?3, ?3, ?4)",
+            params![track_id, candidate_id, t, purpose.as_str()],
         )?;
-        update_status(&self.conn, track_id, TrackStatus::Downloading, None)?;
-        log::info!("queued {} from {username}", short_name(&filename));
+        match purpose {
+            Purpose::Get => update_status(&self.conn, track_id, TrackStatus::Downloading, None)?,
+            Purpose::Upgrade => {
+                self.conn
+                    .execute("UPDATE tracks SET updated_at = ?1 WHERE id = ?2", params![t, track_id])?;
+            }
+        }
+        log::info!(
+            "queued {} from {username} ({})",
+            short_name(&filename),
+            purpose.as_str()
+        );
         Ok(true)
     }
 
@@ -695,14 +725,26 @@ impl<S: Soulseek> Pipeline<S> {
 
     /// Moves a finished download into the library, tags it, and records what it is.
     fn import(&mut self, download_id: i64, tr: &Transfer) -> Result<bool> {
-        let (track_id, username, filename, size): (i64, String, String, i64) = self.conn.query_row(
-            "SELECT d.track_id, c.username, c.filename, c.size FROM downloads d
-             JOIN candidates c ON c.id = d.candidate_id WHERE d.id = ?1",
-            [download_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )?;
+        let (track_id, username, filename, size, purpose): (i64, String, String, i64, Option<String>) =
+            self.conn.query_row(
+                "SELECT d.track_id, c.username, c.filename, c.size, d.purpose FROM downloads d
+                 JOIN candidates c ON c.id = d.candidate_id WHERE d.id = ?1",
+                [download_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )?;
+        let upgrade = purpose.as_deref() == Some(Purpose::Upgrade.as_str());
         let downloads_dir = &self.settings.slskd.downloads_dir;
-        let Some(src) = find_download(downloads_dir, &filename, u64::try_from(size).ok()) else {
+        let found = find_download(downloads_dir, &filename, u64::try_from(size).ok());
+        if upgrade && found.is_none() {
+            // the file we have stays; try the next one
+            self.fail_download(
+                download_id,
+                "slskd says done but the file is not in downloads_dir",
+                Some(tr),
+            )?;
+            return Ok(false);
+        }
+        let Some(src) = found else {
             let error = "slskd says done but the file is not in downloads_dir";
             self.conn.execute(
                 "UPDATE downloads SET state = 'failed', error = ?1 WHERE id = ?2",
@@ -714,11 +756,12 @@ impl<S: Soulseek> Pipeline<S> {
             return Ok(false);
         };
 
-        let (artist, title, mix, forced): (String, String, Option<String>, bool) = self.conn.query_row(
-            "SELECT artist, title, mix, coalesce(force_download, 0) FROM tracks WHERE id = ?1",
-            [track_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )?;
+        let (artist, title, mix, forced, current): (String, String, Option<String>, bool, Option<String>) =
+            self.conn.query_row(
+                "SELECT artist, title, mix, coalesce(force_download, 0), local_path FROM tracks WHERE id = ?1",
+                [track_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )?;
 
         // is it really what it claims to be? ("Download anyway" keeps it whatever it is)
         let checked = if self.settings.quality.check_downloads {
@@ -732,17 +775,32 @@ impl<S: Soulseek> Pipeline<S> {
         } else {
             None
         };
-        if let Some((report, _)) = &checked
-            && report.verdict == quality::Verdict::Fake
-            && self.settings.quality.reject_fakes
-            && !forced
-        {
-            log::info!("rejected {}: {}", short_name(&filename), report.note);
-            if let Err(e) = std::fs::remove_file(&src) {
-                log::warn!("could not delete {}: {e}", src.display());
+        let audible_khz = self.settings.quality.audible_khz;
+        let grade = checked
+            .as_ref()
+            .map(|(report, _)| (report.grade(audible_khz), report.cutoff_hz));
+        let current = current.map(PathBuf::from).filter(|p| p.is_file());
+        if upgrade {
+            let old = match &current {
+                Some(path) => quality::stored_grade(&self.conn, path, audible_khz)?,
+                None => None,
+            };
+            let take = match (grade, old) {
+                (Some(new), Some(old)) => quality::better(new, old),
+                (Some(_), None) => current.is_none(), // the old file is gone: anything beats nothing
+                (None, _) => false,
+            };
+            if !take {
+                let note = checked
+                    .as_ref()
+                    .map_or("could not check it".into(), |(r, _)| r.note.clone());
+                log::info!("not better than the file we have: {} ({note})", short_name(&filename));
+                if let Err(e) = std::fs::remove_file(&src) {
+                    log::warn!("could not delete {}: {e}", src.display());
+                }
+                self.fail_download(download_id, &format!("not better: {note}"), Some(tr))?;
+                return Ok(false);
             }
-            self.fail_download(download_id, &format!("fake: {}", report.note), Some(tr))?;
-            return Ok(false);
         }
         // where it came from, oldest source first; the first source with a folder decides where it goes
         let items: Vec<(Option<String>, Option<String>)> = self
@@ -768,7 +826,10 @@ impl<S: Soulseek> Pipeline<S> {
             source_urls: &urls,
             track_id,
         };
-        let dest = import_file(&src, &folder_for(&self.settings.library_dir, folder.as_deref()), &info)?;
+        let mut dest = import_file(&src, &folder_for(&self.settings.library_dir, folder.as_deref()), &info)?;
+        if upgrade && let Some(old) = &current {
+            dest = self.retire(old, dest)?;
+        }
 
         let t = format_time(now());
         self.conn.execute(
@@ -806,10 +867,117 @@ impl<S: Soulseek> Pipeline<S> {
             if let Err(e) = quality::save_spectrogram(&audio, &picture) {
                 log::warn!("spectrogram of {}: {e:#}", dest.display());
             }
+            // tempo, key, cues... right away, from the audio we already have
+            if let Err(e) = crate::analysis::analyze_decoded(&self.conn, &self.settings, &dest, &audio) {
+                log::warn!("analysis of {}: {e:#}", dest.display());
+            }
         }
+        let grade = grade.map(|g| g.0);
+        if let Some(g) = grade {
+            self.conn.execute(
+                "UPDATE tracks SET quality_grade = ?1 WHERE id = ?2",
+                params![g.as_str(), track_id],
+            )?;
+        }
+        if forced {
+            // "Download anyway" means you want this one, whatever it sounds like
+            self.conn
+                .execute("UPDATE tracks SET quality_accepted = 1 WHERE id = ?1", [track_id])?;
+        }
+        settle_quality(&self.conn, &self.settings, track_id, grade)?;
         self.playlists_dirty = true;
         log::info!("imported {}", dest.file_name().unwrap_or_default().to_string_lossy());
         Ok(true)
+    }
+
+    /// The track's old file after a better one came in. Our own library files are
+    /// deleted, and the new file takes the old one's name (and folder); a file from
+    /// your own music folders stays where it is, the track just points elsewhere.
+    fn retire(&self, old: &Path, new: PathBuf) -> Result<PathBuf> {
+        let library = std::fs::canonicalize(&self.settings.library_dir).ok();
+        let ours = std::fs::canonicalize(old)
+            .ok()
+            .zip(library)
+            .is_some_and(|(o, lib)| o.starts_with(lib));
+        if !ours {
+            return Ok(new);
+        }
+        library_index::forget_file(&self.conn, old)?;
+        if let Err(e) = std::fs::remove_file(old) {
+            log::warn!("could not delete the old {}: {e}", old.display());
+            return Ok(new);
+        }
+        log::info!("replaced {}", old.display());
+        let ext = new.extension().unwrap_or_default();
+        let preferred = old.with_extension(ext);
+        if preferred != new && !preferred.exists() && std::fs::rename(&new, &preferred).is_ok() {
+            return Ok(preferred);
+        }
+        Ok(new)
+    }
+
+    /// Searches again for a track that is already in, to find better versions
+    /// (new people share files all the time). Leaves its status and file alone;
+    /// new files join its candidates. Returns how many were new.
+    pub fn search_for_better(&mut self, track_id: i64) -> Result<usize> {
+        let (want, search_override, grade): (Want, Option<String>, Option<String>) = self.conn.query_row(
+            "SELECT artist, title, mix, duration_s, search_override, quality_grade FROM tracks WHERE id = ?1",
+            [track_id],
+            |r| {
+                Ok((
+                    Want {
+                        artist: r.get(0)?,
+                        title: r.get(1)?,
+                        mix: r.get(2)?,
+                        duration_s: r.get(3)?,
+                    },
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
+        )?;
+        let queries = build_queries(&want, search_override.as_deref());
+        let known: HashSet<(String, String)> = self
+            .conn
+            .prepare("SELECT username, filename FROM candidates WHERE track_id = ?1")?
+            .query_map([track_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let failed: HashSet<(String, String)> = self
+            .conn
+            .prepare("SELECT username, filename FROM candidates WHERE track_id = ?1 AND failed = 1")?
+            .query_map([track_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let found = self.run_queries(track_id, &want, &queries, &failed)?;
+        let mut fresh: Vec<Found> = found
+            .into_iter()
+            .filter(|f| f.ok() && !known.contains(&f.key()))
+            .collect();
+        fresh.sort_by(|a, b| b.score.total_cmp(&a.score));
+        fresh.truncate(self.settings.matching.keep_candidates);
+        let created = format_time(now());
+        for f in &fresh {
+            insert_candidate(&self.conn, track_id, f, &created)?;
+        }
+        let grade = grade.as_deref().and_then(quality::Grade::parse);
+        settle_quality(&self.conn, &self.settings, track_id, grade)?;
+        log::info!(
+            "track {track_id}: {} new files to try for a better version",
+            fresh.len()
+        );
+        Ok(fresh.len())
+    }
+
+    /// A track whose user asked to look again for a better version.
+    fn next_recheck(&self) -> Result<Option<i64>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id FROM tracks WHERE quality_search = 'recheck' AND local_path IS NOT NULL
+                 ORDER BY updated_at LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?)
     }
 
     // ------------------------------------------------------------------- tick
@@ -828,6 +996,11 @@ impl<S: Soulseek> Pipeline<S> {
             let status = self.search_track(track_id)?;
             log::info!("track {track_id} -> {status}");
             self.start_downloads()?;
+        } else if self.time_until_search_allowed()? == Some(Duration::ZERO)
+            && let Some(track_id) = self.next_recheck()?
+        {
+            self.search_for_better(track_id)?;
+            self.start_downloads()?;
         }
         Ok(())
     }
@@ -844,6 +1017,136 @@ fn best_candidate(conn: &Connection, track_id: i64, min_score: f64) -> Result<Op
             |r| r.get(0),
         )
         .optional()?)
+}
+
+fn insert_candidate(conn: &Connection, track_id: i64, f: &Found, created: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO candidates (track_id, query, username, filename, size, ext, bitrate, bit_depth,
+             sample_rate, length_s, peer_free_slot, peer_queue, peer_speed, score, score_detail,
+             reject_reason, failed, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, 0, ?17)",
+        params![
+            track_id,
+            f.query,
+            f.username,
+            f.file.filename,
+            f.file.size,
+            f.ext,
+            f.file.bit_rate,
+            f.file.bit_depth,
+            f.file.sample_rate,
+            f.file.length.map(|l| l as f64),
+            f.free_slot,
+            f.queue,
+            f.speed,
+            f.score,
+            f.detail,
+            f.reject,
+            created,
+        ],
+    )?;
+    Ok(())
+}
+
+/// Why a download was started: to get the track, or a better version of one we have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Get,
+    Upgrade,
+}
+
+impl Purpose {
+    fn as_str(self) -> &'static str {
+        match self {
+            Purpose::Get => "get",
+            Purpose::Upgrade => "upgrade",
+        }
+    }
+}
+
+/// The next file worth trying for a better version: a confident match that
+/// hasn't failed and isn't the file we have. For a fake lossless file only real
+/// lossless is worth it; low-bitrate MP3s never are.
+fn upgrade_candidate(
+    conn: &Connection,
+    settings: &Settings,
+    track_id: i64,
+    grade: Option<quality::Grade>,
+) -> Result<Option<i64>> {
+    let lossless_only = grade == Some(quality::Grade::Transparent);
+    Ok(conn
+        .query_row(
+            "SELECT c.id FROM candidates c JOIN tracks t ON t.id = c.track_id
+             WHERE c.track_id = ?1 AND c.reject_reason IS NULL AND c.failed = 0 AND c.score >= ?2
+               AND NOT (c.username = coalesce(t.soulseek_user, '') AND c.filename = coalesce(t.soulseek_path, ''))
+               AND NOT EXISTS (SELECT 1 FROM downloads d WHERE d.candidate_id = c.id AND d.state = 'succeeded')
+               AND (NOT ?3 OR lower(coalesce(c.ext, '')) IN ('flac', 'wav', 'aiff', 'aif', 'alac', 'wv', 'ape'))
+               AND NOT (lower(coalesce(c.ext, '')) IN ('mp3', 'm4a', 'aac', 'ogg', 'opus')
+                        AND coalesce(c.bitrate, 320) < 256)
+             ORDER BY c.score DESC LIMIT 1",
+            params![track_id, settings.matching.auto_threshold, lossless_only],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// Decides whether a track with a file keeps looking for a better one: an audible
+/// loss always (unless "Download anyway" or the setting is off), a fake that sounds
+/// fine only for real lossless. "upgrading" while there are files left to try,
+/// "exhausted" after; nothing for a good file.
+pub fn settle_quality(
+    conn: &Connection,
+    settings: &Settings,
+    track_id: i64,
+    grade: Option<quality::Grade>,
+) -> Result<()> {
+    let q = &settings.quality;
+    let forced: bool = conn.query_row(
+        "SELECT coalesce(force_download, 0) FROM tracks WHERE id = ?1",
+        [track_id],
+        |r| r.get(0),
+    )?;
+    let wanted = !forced
+        && q.look_for_better
+        && match grade {
+            Some(quality::Grade::Audible) => true,
+            Some(quality::Grade::Transparent) => q.prefer_real_lossless,
+            _ => false,
+        };
+    let search = if !wanted {
+        None
+    } else if upgrade_candidate(conn, settings, track_id, grade)?.is_some() {
+        Some("upgrading")
+    } else {
+        Some("exhausted")
+    };
+    conn.execute(
+        "UPDATE tracks SET quality_search = ?1, updated_at = ?2 WHERE id = ?3",
+        params![search, format_time(now()), track_id],
+    )?;
+    Ok(())
+}
+
+/// Records how a library file sounds on its track (the background check), and
+/// starts looking for a better version when it should.
+pub fn grade_file(conn: &Connection, settings: &Settings, path: &Path, report: &quality::Report) -> Result<()> {
+    let Some(track_id) = crate::tagging::track_for_path(conn, path)? else {
+        return Ok(());
+    };
+    let grade = report.grade(settings.quality.audible_khz);
+    let search: Option<String> =
+        conn.query_row("SELECT quality_search FROM tracks WHERE id = ?1", [track_id], |r| {
+            r.get(0)
+        })?;
+    conn.execute(
+        "UPDATE tracks SET quality_grade = ?1 WHERE id = ?2",
+        params![grade.as_str(), track_id],
+    )?;
+    // a hunt already going on (or asked for) carries on
+    if !matches!(search.as_deref(), Some("upgrading" | "recheck")) {
+        settle_quality(conn, settings, track_id, Some(grade))?;
+    }
+    Ok(())
 }
 
 fn update_status(conn: &Connection, track_id: i64, status: TrackStatus, error: Option<&str>) -> Result<()> {
@@ -877,6 +1180,20 @@ fn back_off(conn: &Connection, settings: &Settings, track_id: i64, reason: &str)
 
 /// A download failed (or none could start): move on to the next candidate if there is one.
 fn after_failure(conn: &Connection, settings: &Settings, track_id: i64) -> Result<()> {
+    let (status, grade): (String, Option<String>) = conn.query_row(
+        "SELECT status, quality_grade FROM tracks WHERE id = ?1",
+        [track_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    if status == TrackStatus::Imported.as_str() {
+        // a better version failed; the file we have stays
+        return settle_quality(
+            conn,
+            settings,
+            track_id,
+            grade.as_deref().and_then(quality::Grade::parse),
+        );
+    }
     let m = &settings.matching;
     if best_candidate(conn, track_id, m.auto_threshold)?.is_some() {
         conn.execute(
@@ -1189,8 +1506,122 @@ mod tests {
         assert!(p.due_track_ids(None).unwrap().is_empty());
     }
 
+    const OTHER: &str = "@@d\\Music\\Artist - Song.flac";
+
+    /// Noise that stops at `cutoff_hz`, saved where slskd would put `remote`.
+    fn downloaded_noise(dir: &Path, remote: &str, cutoff_hz: f64) -> PathBuf {
+        let (folder, name) = crate::library::remote_parts(remote);
+        let file = dir.join("downloads").join(folder).join(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let quiet: Vec<f32> = testutil::noise(44_100 * 3).iter().map(|x| x * 0.3).collect();
+        let audio = if cutoff_hz < 22_000.0 {
+            testutil::brickwall(&quiet, 44_100.0, cutoff_hz)
+        } else {
+            quiet
+        };
+        crate::decode::write_wav(&file, 44_100, &audio).unwrap();
+        file
+    }
+
+    fn quality_of(p: &Pipeline<FakeSlskd>, tid: i64) -> crate::models::Track {
+        crate::store::track(p.conn(), tid).unwrap().unwrap()
+    }
+
+    /// Downloads whatever `start_downloads` queues next for `tid` as noise cut at
+    /// `cutoff_hz`, and returns its remote name.
+    fn finish_next(p: &mut Pipeline<FakeSlskd>, dir: &Path, cutoff_hz: f64, id: &str) -> String {
+        p.start_downloads().unwrap();
+        let (user, remote) = p.client().enqueued.borrow().last().unwrap().clone();
+        downloaded_noise(dir, &remote, cutoff_hz);
+        p.client().set_state(&user, &remote, "Completed, Succeeded", 100.0, id);
+        p.poll_downloads().unwrap();
+        remote
+    }
+
     #[test]
-    fn a_fake_lossless_download_is_deleted_and_the_next_file_tried() {
+    fn a_bad_sounding_download_is_kept_and_replaced_by_a_better_one() {
+        let fake = FakeSlskd::with(&[(
+            "artist song",
+            vec![
+                resp("alice", GOOD, "flac", 300, true),
+                resp("dave", OTHER, "flac", 300, true),
+            ],
+        )]);
+        let (mut p, tid, dir) = setup(fake);
+        p.search_track(tid).unwrap();
+        // the first file is a 128 kbps MP3 in disguise: kept, but the hunt goes on
+        let first = finish_next(&mut p, dir.path(), 16_000.0, "t1");
+        assert_eq!(status(&p, tid), TrackStatus::Imported);
+        let t = quality_of(&p, tid);
+        assert_eq!(t.quality_grade.as_deref(), Some("audible"));
+        assert_eq!(t.quality_search.as_deref(), Some("upgrading"));
+        assert!(!t.flagged() && t.held_back());
+        let old = PathBuf::from(t.local_path.unwrap());
+        assert!(old.exists());
+        let analyzed: i64 = p
+            .conn()
+            .query_row("SELECT version FROM file_analysis", [], |r| r.get(0))
+            .unwrap();
+        assert!(analyzed > 0, "analyzed right after the download");
+
+        // the next one has all the sound: it takes the old one's place
+        let second = finish_next(&mut p, dir.path(), 30_000.0, "t2");
+        assert_ne!(first, second);
+        assert_eq!(status(&p, tid), TrackStatus::Imported);
+        let t = quality_of(&p, tid);
+        assert_eq!(t.quality_grade.as_deref(), Some("good"));
+        assert_eq!(t.quality_search, None);
+        assert_eq!(PathBuf::from(t.local_path.as_deref().unwrap()), old, "same name");
+        assert_eq!(t.soulseek_path.as_deref(), Some(second.as_str()));
+        let files: i64 = p
+            .conn()
+            .query_row("SELECT count(*) FROM library_files", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(files, 1);
+        assert_eq!(std::fs::read_dir(old.parent().unwrap()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn when_nothing_better_comes_the_best_file_stays_flagged() {
+        let fake = FakeSlskd::with(&[(
+            "artist song",
+            vec![
+                resp("alice", GOOD, "flac", 300, true),
+                resp("dave", OTHER, "flac", 300, true),
+            ],
+        )]);
+        let (mut p, tid, dir) = setup(fake);
+        p.search_track(tid).unwrap();
+        finish_next(&mut p, dir.path(), 17_500.0, "t1");
+        let kept = quality_of(&p, tid).local_path.unwrap();
+        // no better: deleted, the file we have stays
+        let worse = finish_next(&mut p, dir.path(), 16_000.0, "t2");
+        let (folder, name) = crate::library::remote_parts(&worse);
+        assert!(!dir.path().join("downloads").join(folder).join(name).exists());
+        let reason: String = p
+            .conn()
+            .query_row("SELECT fail_reason FROM candidates WHERE username = 'dave'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(reason.starts_with("not better"), "{reason}");
+        let t = quality_of(&p, tid);
+        assert_eq!(t.local_path.as_deref(), Some(kept.as_str()));
+        assert_eq!(t.quality_search.as_deref(), Some("exhausted"));
+        assert!(t.flagged() && t.held_back());
+        assert_eq!(crate::actions::flagged_tracks(p.conn()).unwrap(), vec![tid]);
+
+        // kept off sticks until accepted; the flag stays
+        let export = crate::rekordbox::collect(p.conn(), &p.settings, &[]).unwrap();
+        assert_eq!(export.held_back, 1);
+        crate::actions::accept_quality(p.conn(), tid, true).unwrap();
+        let export = crate::rekordbox::collect(p.conn(), &p.settings, &[]).unwrap();
+        assert_eq!(export.held_back, 0);
+        assert!(quality_of(&p, tid).flagged());
+    }
+
+    #[test]
+    fn a_fake_you_cannot_hear_only_waits_for_real_lossless() {
         let fake = FakeSlskd::with(&[(
             "artist song",
             vec![
@@ -1200,30 +1631,62 @@ mod tests {
         )]);
         let (mut p, tid, dir) = setup(fake);
         p.search_track(tid).unwrap();
+        // a FLAC made from a 320 kbps MP3; the only other file is an MP3
+        finish_next(&mut p, dir.path(), 19_600.0, "t1");
+        let t = quality_of(&p, tid);
+        assert_eq!(t.quality_grade.as_deref(), Some("transparent"));
+        assert_eq!(t.quality_search.as_deref(), Some("exhausted"));
+        assert!(!t.flagged() && !t.held_back());
         p.start_downloads().unwrap();
-        // "FLAC" whose sound stops at 16 kHz: an MP3 in disguise
-        let (folder, name) = crate::library::remote_parts(GOOD);
-        let file = dir.path().join("downloads").join(folder).join(name);
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        let quiet: Vec<f32> = testutil::noise(44_100 * 3).iter().map(|x| x * 0.3).collect();
-        crate::decode::write_wav(&file, 44_100, &testutil::brickwall(&quiet, 44_100.0, 16_000.0)).unwrap();
+        assert_eq!(p.client().enqueued.borrow().len(), 1, "the MP3 isn't worth trying");
+    }
 
-        p.client().set_state("alice", GOOD, "Completed, Succeeded", 100.0, "t1");
-        assert_eq!(p.poll_downloads().unwrap().failed, 1);
-        assert!(!file.exists(), "the fake is deleted");
-        let reason: String = p
-            .conn()
-            .query_row("SELECT fail_reason FROM candidates WHERE username = 'alice'", [], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        assert!(reason.starts_with("fake: cut at 16"), "{reason}");
-        assert_eq!(status(&p, tid), TrackStatus::Matched);
-        p.start_downloads().unwrap();
+    #[test]
+    fn looking_again_finds_new_files_for_a_flagged_track() {
+        let fake = FakeSlskd::with(&[("artist song", vec![resp("alice", GOOD, "flac", 300, true)])]);
+        let (mut p, tid, dir) = setup(fake);
+        p.search_track(tid).unwrap();
+        finish_next(&mut p, dir.path(), 16_000.0, "t1");
+        assert!(quality_of(&p, tid).flagged());
+
+        // someone new shares it
+        p.client.results.insert(
+            "artist song".into(),
+            vec![
+                resp("alice", GOOD, "flac", 300, true),
+                resp("dave", OTHER, "flac", 300, true),
+            ],
+        );
+        assert_eq!(crate::actions::look_for_better(p.conn(), &[tid]).unwrap(), 1);
+        assert_eq!(quality_of(&p, tid).quality_search.as_deref(), Some("recheck"));
+        p.tick().unwrap();
+        assert_eq!(
+            status(&p, tid),
+            TrackStatus::Imported,
+            "the file stays in while looking"
+        );
         assert_eq!(
             p.client().enqueued.borrow().last().unwrap(),
-            &("bob".to_string(), SECOND.to_string())
+            &("dave".to_string(), OTHER.to_string())
         );
+    }
+
+    #[test]
+    fn download_anyway_accepts_whatever_comes() {
+        let fake = FakeSlskd::with(&[(
+            "artist song",
+            vec![
+                resp("alice", GOOD, "flac", 300, true),
+                resp("dave", OTHER, "flac", 300, true),
+            ],
+        )]);
+        let (mut p, tid, dir) = setup(fake);
+        p.conn().execute("UPDATE tracks SET force_download = 1", []).unwrap();
+        p.search_track(tid).unwrap();
+        finish_next(&mut p, dir.path(), 16_000.0, "t1");
+        let t = quality_of(&p, tid);
+        assert_eq!(t.quality_search, None);
+        assert!(t.quality_accepted && !t.held_back());
     }
 
     #[test]

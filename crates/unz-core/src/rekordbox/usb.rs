@@ -61,6 +61,8 @@ pub struct Report {
     pub kept: usize,
     pub removed: usize,
     pub bytes_copied: u64,
+    /// Tracks left off because they sound bad (accept them on the track page).
+    pub held_back: usize,
     /// Where an existing Rekordbox `PIONEER` folder was moved.
     pub backup: Option<PathBuf>,
     pub warnings: Vec<String>,
@@ -490,6 +492,7 @@ pub fn export(
     let mut report = Report {
         tracks: export.tracks.len(),
         playlists: export.playlists.len(),
+        held_back: export.held_back,
         ..Report::default()
     };
     let pioneer = root.join("PIONEER");
@@ -753,6 +756,7 @@ mod tests {
                 name: "Warm-up".into(),
                 tracks: vec![1, 0],
             }],
+            held_back: 0,
         }
     }
 

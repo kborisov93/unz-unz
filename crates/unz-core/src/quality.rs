@@ -49,6 +49,59 @@ impl Verdict {
     }
 }
 
+/// How a file sounds, as far as its spectrum tells. Worst first, so `>` means better.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Grade {
+    /// The sound stops low enough to hear on a big system: a 192 kbps MP3 or
+    /// worse, whatever the file claims to be.
+    Audible,
+    /// Not what it claims (a FLAC made from a 320 kbps MP3), but it sounds fine.
+    Transparent,
+    Good,
+}
+
+impl Grade {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Grade::Audible => "audible",
+            Grade::Transparent => "transparent",
+            Grade::Good => "good",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Grade> {
+        match text {
+            "audible" => Some(Grade::Audible),
+            "transparent" => Some(Grade::Transparent),
+            "good" => Some(Grade::Good),
+            _ => None,
+        }
+    }
+}
+
+/// Grades a verdict: a cliff below `audible_khz` can be heard; a fake above it can't.
+pub fn grade(verdict: Verdict, cutoff_hz: f64, steep: bool, audible_khz: f64) -> Grade {
+    if steep && cutoff_hz < audible_khz * 1000.0 {
+        Grade::Audible
+    } else if verdict == Verdict::Fake || (verdict == Verdict::Suspect && cutoff_hz < 21_000.0) {
+        Grade::Transparent
+    } else {
+        Grade::Good
+    }
+}
+
+impl Report {
+    pub fn grade(&self, audible_khz: f64) -> Grade {
+        grade(self.verdict, self.cutoff_hz, self.steep, audible_khz)
+    }
+}
+
+/// Is `new` worth swapping in for `old`? A better grade, or the same grade with
+/// clearly more sound on top (half a kHz, more than the measuring wobbles).
+pub fn better(new: (Grade, f64), old: (Grade, f64)) -> bool {
+    new.0 > old.0 || (new.0 == old.0 && new.1 > old.1 + 500.0)
+}
+
 #[derive(Debug, Clone)]
 pub struct Report {
     pub verdict: Verdict,
@@ -348,13 +401,13 @@ pub fn store(conn: &Connection, path: &Path, report: &Report) -> Result<()> {
     let meta = std::fs::metadata(path)?;
     conn.execute(
         "INSERT INTO file_analysis (path, size, mtime, version, analyzed_at, duration_s, cutoff_hz, quality,
-             quality_note)
-         VALUES (?1, ?2, ?3, 0, ?4, ?5, ?6, ?7, ?8)
+             quality_note, steep)
+         VALUES (?1, ?2, ?3, 0, ?4, ?5, ?6, ?7, ?8, ?9)
          ON CONFLICT(path) DO UPDATE SET
              version = CASE WHEN size = excluded.size AND mtime = excluded.mtime THEN version ELSE 0 END,
              size = excluded.size, mtime = excluded.mtime, analyzed_at = excluded.analyzed_at,
              duration_s = excluded.duration_s, cutoff_hz = excluded.cutoff_hz, quality = excluded.quality,
-             quality_note = excluded.quality_note",
+             quality_note = excluded.quality_note, steep = excluded.steep",
         params![
             path.to_string_lossy(),
             meta.len() as i64,
@@ -364,6 +417,7 @@ pub fn store(conn: &Connection, path: &Path, report: &Report) -> Result<()> {
             report.cutoff_hz,
             report.verdict.as_str(),
             report.note,
+            report.steep,
         ],
     )?;
     Ok(())
@@ -423,13 +477,32 @@ pub fn stored(conn: &Connection, path: &str) -> Result<Option<(Verdict, String, 
     }))
 }
 
+/// The grade and cutoff of a checked file (`None`: not checked, or checked before
+/// grades existed).
+pub fn stored_grade(conn: &Connection, path: &Path, audible_khz: f64) -> Result<Option<(Grade, f64)>> {
+    use rusqlite::OptionalExtension as _;
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let row: Option<(Option<String>, Option<f64>, Option<bool>)> = conn
+        .query_row(
+            "SELECT quality, cutoff_hz, steep FROM file_analysis WHERE path = ?1",
+            [path.to_string_lossy()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    Ok(row.and_then(|(q, cutoff, steep)| {
+        let verdict = Verdict::parse(q.as_deref()?)?;
+        let cutoff = cutoff?;
+        Some((grade(verdict, cutoff, steep?, audible_khz), cutoff))
+    }))
+}
+
 /// A library file that hasn't been checked yet (or changed since), if any.
 pub fn next_unchecked(conn: &Connection) -> Result<Option<PathBuf>> {
     use rusqlite::OptionalExtension as _;
     let path: Option<String> = conn
         .query_row(
             "SELECT l.path FROM library_files l LEFT JOIN file_analysis a ON a.path = l.path
-             WHERE a.path IS NULL OR a.quality IS NULL OR a.size != l.size OR a.mtime != l.mtime
+             WHERE a.path IS NULL OR a.quality IS NULL OR a.steep IS NULL OR a.size != l.size OR a.mtime != l.mtime
              ORDER BY l.id DESC LIMIT 1",
             [],
             |r| r.get(0),

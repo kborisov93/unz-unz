@@ -335,22 +335,30 @@ impl Render for SettingsPage {
                     )),
             )
             .child(hint(
-                "Fakes: a FLAC made from an MP3 looks like a FLAC but sounds like the MP3. Each download's \
-                 spectrum shows it (the sound stops at 16-20 kHz, like an MP3 encoder cuts it).",
+                "A file's spectrum shows what it really is: an MP3 encoder cuts the sound at 16-20 kHz. Below \
+                 about 19 kHz you can hear it on a big system; such files are marked \"low quality\" and stay \
+                 off USB sticks until you accept them.",
                 cx,
             ))
             .child(check(
                 "check-downloads",
-                "Check every download and library file for fakes",
+                "Check every download and library file",
                 form.check_downloads,
                 |f, v| f.check_downloads = v,
                 cx,
             ))
             .child(check(
-                "reject-fakes",
-                "Delete fakes and download the next file instead (off: keep them, marked \"fake\")",
-                form.reject_fakes,
-                |f, v| f.reject_fakes = v,
+                "look-for-better",
+                "When a download sounds worse than it should, keep it and try the other files until a better one comes",
+                form.look_for_better,
+                |f, v| f.look_for_better = v,
+                cx,
+            ))
+            .child(check(
+                "prefer-real-lossless",
+                "Also look for real lossless when a FLAC is made from a 320 MP3 (sounds fine, so it isn't flagged)",
+                form.prefer_real_lossless,
+                |f, v| f.prefer_real_lossless = v,
                 cx,
             ))
             .child(hint(

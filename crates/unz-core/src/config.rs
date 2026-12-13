@@ -258,18 +258,27 @@ pub struct BandcampSettings {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct QualitySettings {
-    /// Check each download before it goes into the library.
+    /// Check each download and library file by its spectrum.
     pub check_downloads: bool,
-    /// A fake (e.g. a FLAC made from an MP3) is deleted and the next file tried;
-    /// off: it is kept and only marked.
-    pub reject_fakes: bool,
+    /// When a file sounds worse than it should, keep it but download the other
+    /// candidates until a better one comes (off: keep it, only marked).
+    #[serde(alias = "reject_fakes")]
+    pub look_for_better: bool,
+    /// Sound that stops below this (kHz) can be heard: the file is "low quality",
+    /// and stays off USB sticks unless you accept it.
+    pub audible_khz: f64,
+    /// Also look for real lossless when a FLAC/WAV turns out to be made from a good
+    /// MP3 (it sounds fine, so it is never flagged).
+    pub prefer_real_lossless: bool,
 }
 
 impl Default for QualitySettings {
     fn default() -> Self {
         QualitySettings {
             check_downloads: true,
-            reject_fakes: true,
+            look_for_better: true,
+            audible_khz: 19.0,
+            prefer_real_lossless: true,
         }
     }
 }
@@ -377,7 +386,8 @@ pub const EDITABLE: &[&str] = &[
     "slskd.api_key",
     "slskd.web_password",
     "quality.check_downloads",
-    "quality.reject_fakes",
+    "quality.look_for_better",
+    "quality.prefer_real_lossless",
     "analysis.enabled",
     "analysis.bpm_min",
     "analysis.bpm_max",

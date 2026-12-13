@@ -48,6 +48,7 @@ impl Database {
     pub fn memory() -> Result<Connection> {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch(SCHEMA)?;
+        add_missing_columns(&conn)?;
         Ok(conn)
     }
 }
@@ -83,6 +84,13 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("tracks", "imported_at", "DATETIME"),
     ("source_items", "position", "INTEGER"),
     ("source_items", "meta", "TEXT"),
+    // how the file sounds ("good", "transparent", "audible"), the hunt for a better
+    // one ("upgrading", "recheck", "exhausted"), and "put it on sticks anyway"
+    ("tracks", "quality_grade", "VARCHAR"),
+    ("tracks", "quality_search", "VARCHAR"),
+    ("tracks", "quality_accepted", "BOOLEAN DEFAULT 0"),
+    ("downloads", "purpose", "VARCHAR"),
+    ("file_analysis", "steep", "BOOLEAN"),
 ];
 
 fn add_missing_columns(conn: &Connection) -> Result<()> {

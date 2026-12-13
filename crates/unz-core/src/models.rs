@@ -149,6 +149,13 @@ pub struct Track {
     pub soulseek_user: Option<String>,
     pub soulseek_path: Option<String>,
     pub imported_at: Option<NaiveDateTime>,
+    /// How the file sounds: "good", "transparent" (a fake you can't hear) or
+    /// "audible" (see `quality::Grade`); `None` until checked.
+    pub quality_grade: Option<String>,
+    /// The hunt for a better version: "upgrading", "recheck" or "exhausted".
+    pub quality_search: Option<String>,
+    /// You said to put it on sticks even though it sounds bad.
+    pub quality_accepted: bool,
     pub attempts: i64,
     pub next_attempt_at: Option<NaiveDateTime>,
     pub created_at: NaiveDateTime,
@@ -156,6 +163,23 @@ pub struct Track {
 }
 
 impl Track {
+    /// The file sounds bad and no better one has been found (yet): it stays off
+    /// USB sticks unless accepted.
+    pub fn flagged(&self) -> bool {
+        self.quality_grade.as_deref() == Some("audible")
+            && !matches!(self.quality_search.as_deref(), Some("upgrading" | "recheck"))
+    }
+
+    /// Looking for a better version right now.
+    pub fn upgrading(&self) -> bool {
+        matches!(self.quality_search.as_deref(), Some("upgrading" | "recheck"))
+    }
+
+    /// Kept off USB sticks: it sounds bad and you haven't accepted it.
+    pub fn held_back(&self) -> bool {
+        self.quality_grade.as_deref() == Some("audible") && !self.quality_accepted
+    }
+
     /// "Title (Mix)", the way DJs write it.
     pub fn full_title(&self) -> String {
         match &self.mix {

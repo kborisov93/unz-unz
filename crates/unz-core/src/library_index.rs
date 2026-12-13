@@ -288,6 +288,15 @@ pub fn add_file(conn: &Connection, path: &Path) -> Result<()> {
     upsert(conn, &path, &fs::metadata(&path)?)
 }
 
+/// Forgets a file that is about to be deleted: its index entry and analysis.
+pub fn forget_file(conn: &Connection, path: &Path) -> Result<()> {
+    let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let path = path.to_string_lossy();
+    conn.execute("DELETE FROM library_files WHERE path = ?1", [&path])?;
+    conn.execute("DELETE FROM file_analysis WHERE path = ?1", [&path])?;
+    Ok(())
+}
+
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct ScanResult {
     pub files: usize,

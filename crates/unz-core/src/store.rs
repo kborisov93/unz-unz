@@ -6,6 +6,9 @@ use rusqlite::{Connection, OptionalExtension, Row};
 use crate::db::{now, parse_time};
 use crate::models::{Source, SourceKind, Track, TrackStatus};
 
+/// SQL for `Track::flagged`: sounds bad, no better version found (yet).
+pub const FLAGGED: &str = "quality_grade = 'audible' AND coalesce(quality_search, '') NOT IN ('upgrading', 'recheck')";
+
 /// A track as the track list shows it: the row plus the names of the sources it's in.
 #[derive(Debug, Clone)]
 pub struct TrackRow {
@@ -128,6 +131,9 @@ pub(crate) fn track_from_row(row: &Row) -> rusqlite::Result<Track> {
         soulseek_user: row.get("soulseek_user")?,
         soulseek_path: row.get("soulseek_path")?,
         imported_at: time(row, "imported_at")?,
+        quality_grade: row.get("quality_grade")?,
+        quality_search: row.get("quality_search")?,
+        quality_accepted: row.get::<_, Option<bool>>("quality_accepted")?.unwrap_or(false),
         attempts: row.get("attempts")?,
         next_attempt_at: time(row, "next_attempt_at")?,
         created_at: time(row, "created_at")?.unwrap_or_default(),

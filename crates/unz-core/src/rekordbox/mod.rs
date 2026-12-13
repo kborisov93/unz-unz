@@ -116,6 +116,8 @@ pub struct ExportPlaylist {
 pub struct Export {
     pub tracks: Vec<ExportTrack>,
     pub playlists: Vec<ExportPlaylist>,
+    /// Tracks left out because they sound bad (and weren't accepted).
+    pub held_back: usize,
 }
 
 fn non_empty(text: Option<String>) -> Option<String> {
@@ -203,6 +205,10 @@ pub fn collect(conn: &Connection, _settings: &Settings, sources: &[i64]) -> Resu
             return Ok(*i);
         }
         let i = match store::track(conn, track_id)? {
+            Some(t) if t.held_back() => {
+                export.held_back += 1;
+                None
+            }
             Some(t) => match t.local_path.as_deref().map(PathBuf::from).filter(|p| p.is_file()) {
                 Some(path) => export_track(conn, &t, &path).map(|e| {
                     export.tracks.push(e);

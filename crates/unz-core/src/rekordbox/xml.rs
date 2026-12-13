@@ -229,6 +229,7 @@ mod tests {
                 name: "Warm-up".into(),
                 tracks: vec![0],
             }],
+            held_back: 0,
         };
         let text = String::from_utf8(render(&export)?)?;
         for want in [

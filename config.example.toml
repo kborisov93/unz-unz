@@ -63,10 +63,14 @@ sync_interval_min = 360 # re-read sources every 6 hours
 # user_agent = ""
 
 [quality]
-# check each download's spectrum for fakes (a FLAC or 320 kbps MP3 made from a worse MP3)
+# check each download's and library file's spectrum (where the sound stops)
 # check_downloads = true
-# delete a fake and download the next file; false: keep it, marked "fake"
-# reject_fakes = true
+# a file that sounds worse than it should is kept, and the other files are tried until a better one comes
+# look_for_better = true
+# sound that stops below this (kHz) can be heard: the file is "low quality" and stays off USB sticks
+# audible_khz = 19.0
+# also look for real lossless when a FLAC is made from a good MP3 (it sounds fine, so it isn't flagged)
+# prefer_real_lossless = true
 
 [analysis]
 # BPM, key, energy, waveform and cue points for every library file, in the background

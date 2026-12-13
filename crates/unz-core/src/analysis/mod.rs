@@ -172,6 +172,20 @@ pub fn process(conn: &Connection, path: &Path, settings: &Settings) -> Result<Pr
     Ok(done)
 }
 
+/// Analyzes audio that is already decoded (right after a download), stores the
+/// result and writes it into the file's tags.
+pub fn analyze_decoded(conn: &Connection, settings: &Settings, path: &Path, audio: &Mono) -> Result<Option<Analysis>> {
+    if !settings.analysis.enabled {
+        return Ok(None);
+    }
+    let a = analyze(audio, &settings.analysis);
+    store(conn, path, &a)?;
+    if let Err(e) = crate::tagging::write_analysis(conn, settings, path, &a) {
+        log::warn!("could not tag {}: {e:#}", path.display());
+    }
+    Ok(Some(a))
+}
+
 /// The next library file that still needs the spectrum check or the analysis
 /// (newest files first).
 pub fn next_unprocessed(conn: &Connection, settings: &Settings) -> Result<Option<PathBuf>> {
@@ -179,7 +193,7 @@ pub fn next_unprocessed(conn: &Connection, settings: &Settings) -> Result<Option
         .query_row(
             "SELECT l.path FROM library_files l LEFT JOIN file_analysis a ON a.path = l.path
              WHERE a.path IS NULL OR a.size != l.size OR a.mtime != l.mtime
-                OR (a.error IS NULL AND ((?1 AND a.quality IS NULL) OR (?2 AND a.version < ?3)))
+                OR (a.error IS NULL AND ((?1 AND (a.quality IS NULL OR a.steep IS NULL)) OR (?2 AND a.version < ?3)))
              ORDER BY l.id DESC LIMIT 1",
             params![settings.quality.check_downloads, settings.analysis.enabled, VERSION],
             |r| r.get(0),
