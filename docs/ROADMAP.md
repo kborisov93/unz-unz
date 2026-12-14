@@ -66,6 +66,10 @@ unz-unz started as a Python program with a web dashboard. It is now a Rust deskt
 - **A real stick in a real player.** Everything is checked by reading it back with two libraries
   (rbox, pyrekordbox), not yet on a CDJ. Things to look at there: the colour waveforms, cue
   positions on MP3s (players count MP3 frames differently), and the OneLibrary cue rows.
+- **Beat grids that sit on the kick.** The tempo matches Rekordbox's on 40 of 40 tracks, but the
+  grid's position is within 25 ms on only a quarter of them, and about one in six is half a beat
+  off (an offbeat bassline pulls it). Folding the onsets over the beat and asking for bass *and*
+  a click together helps a little; it needs a better idea, measured against a Rekordbox export.
 - **Better keys.** 44% exact on a test library; most misses are a Camelot neighbour. Try a
   harmonic-sum chromagram and an EDM-trained profile set.
 - **Tempo changes.** The grid is constant; live recordings and old disco drift. Detect drift and
