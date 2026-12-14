@@ -18,6 +18,7 @@ use unz_core::quality;
 use unz_core::sound::{self, Sound, tags::TrackTag};
 use unz_core::tagging::{self, Field, TagState, clean, online};
 
+use crate::cover::{CoverState, cover};
 use crate::data::{AppData, ago, duration, local_time, quality_chip, size, status_chip};
 use crate::player::{OpenTrack, PlayerBar};
 use crate::waveform_view::{WaveData, WaveView};
@@ -33,6 +34,8 @@ pub struct TrackPage {
     data: Entity<AppData>,
     player: Entity<PlayerBar>,
     track_id: Option<i64>,
+    /// The track's row in the list when the page last read it (see `new`).
+    seen_row: Option<String>,
     detail: Option<Arc<TrackDetail>>,
     /// The file's tags and what was found for them.
     tags: Option<Arc<TagState>>,
@@ -80,7 +83,21 @@ impl TrackPage {
         let new_tag = input("Add a tag: hypnotic, broken beat…", window, cx);
         // the database changed (a download moved on...): read this track again
         let subscriptions = vec![
-            cx.observe(&data, |this, _, cx| this.reload(cx)),
+            // read the track again only when its row changed, not on every refresh
+            cx.observe(&data, |this, _, cx| {
+                let row = this.track_id.and_then(|id| {
+                    let snapshot = this.data.read(cx).snapshot();
+                    snapshot
+                        .tracks
+                        .iter()
+                        .find(|r| r.track.id == id)
+                        .map(|r| format!("{r:?}"))
+                });
+                if row != this.seen_row {
+                    this.seen_row = row;
+                    this.reload(cx);
+                }
+            }),
             cx.subscribe(&new_tag, |this, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     let tag = input.read(cx).value().trim().to_string();
@@ -92,6 +109,7 @@ impl TrackPage {
             data,
             player,
             track_id: None,
+            seen_row: None,
             detail: None,
             sound: None,
             new_tag,
@@ -925,8 +943,27 @@ impl Render for TrackPage {
                 h_flex()
                     .gap_3()
                     .items_start()
-                    .when_some(self.data.read(cx).snapshot().picture(t), |row, picture| {
-                        row.child(img(picture).size(px(72.)).rounded(theme.radius).flex_none())
+                    .child({
+                        // the cover plays the file (when there is one), like Spotify's
+                        let picture = self.data.read(cx).snapshot().picture(t);
+                        let state = self.player.read(cx).state_of(t.id);
+                        let has_file = t.local_path.is_some();
+                        let me = cx.entity().downgrade();
+                        cover(
+                            "track-cover",
+                            picture,
+                            96.0,
+                            state,
+                            move |_, window, cx| {
+                                me.update(cx, |page, cx| match state {
+                                    CoverState::Idle if has_file => page.play(window, cx),
+                                    CoverState::Idle => {}
+                                    _ => page.player.update(cx, |p, cx| p.toggle(cx)),
+                                })
+                                .ok();
+                            },
+                            cx,
+                        )
                     })
                     .child(
                         v_flex()

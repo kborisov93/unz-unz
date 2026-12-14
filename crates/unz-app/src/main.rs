@@ -6,6 +6,7 @@
 
 mod assets;
 mod audio;
+mod cover;
 mod data;
 mod desktop;
 mod http;

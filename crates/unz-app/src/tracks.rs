@@ -20,8 +20,9 @@ use unz_core::models::TrackStatus;
 use unz_core::normalize::fold;
 use unz_core::store::{self, TrackRow};
 
+use crate::cover::{CoverState, cover};
 use crate::data::{AppData, ago, quality_chip, status_chip};
-use crate::player::{OpenTrack, PlayerBar};
+use crate::player::{OpenTrack, PlayState, PlayerBar};
 use crate::waveform_view::{WaveData, WaveView};
 
 /// How the list looks.
@@ -106,11 +107,17 @@ impl TracksView {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search artist, title, mix or source"));
         let ui = &data.read(cx).settings().ui;
         let view = ListView::parse(&ui.track_view);
-        let mut delegate = TracksTable::new(data.clone(), player, cx.weak_entity());
+        let mut delegate = TracksTable::new(data.clone(), player.clone(), cx.weak_entity());
         delegate.saved_widths = ui.track_columns.clone();
+        delegate.hidden = ui.hidden_columns.clone();
         delegate.set_view(view);
         let table = cx.new(|cx| TableState::new(delegate, window, cx).col_movable(false));
         let subscriptions = vec![
+            // the list is drawn only when it changes: covers show what plays
+            cx.subscribe(&player, |this, _, _: &PlayState, cx| {
+                this.table.update(cx, |_, cx| cx.notify());
+                cx.notify();
+            }),
             cx.subscribe_in(&search, window, |this, _, event, _, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.apply(cx);
@@ -162,6 +169,29 @@ impl TracksView {
 
     pub fn set_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
         self.filter = filter;
+        self.apply(cx);
+    }
+
+    /// Shows or hides a column; remembered.
+    fn toggle_column(&mut self, key: &'static str, cx: &mut Context<Self>) {
+        let view = self.view;
+        let hidden = self.table.update(cx, |table, cx| {
+            let d = table.delegate_mut();
+            if let Some(i) = d.hidden.iter().position(|h| h == key) {
+                d.hidden.remove(i);
+            } else {
+                d.hidden.push(key.to_owned());
+            }
+            d.set_view(view);
+            let hidden = d.hidden.clone();
+            table.refresh(cx);
+            hidden
+        });
+        self.data.update(cx, |d, cx| {
+            d.change(cx, move |c| {
+                unz_core::config::save(c, "ui.hidden_columns", hidden.into())
+            })
+        });
         self.apply(cx);
     }
 
@@ -339,6 +369,23 @@ impl Render for TracksView {
                 menu
             })
         });
+        let hidden = self.table.read(cx).delegate().hidden.clone();
+        let me = cx.entity().downgrade();
+        let column_menu = Button::new("columns")
+            .icon(IconName::Columns3)
+            .label("Columns")
+            .small()
+            .ghost()
+            .dropdown_menu(move |mut menu, _, _| {
+                for (key, name) in OPTIONAL {
+                    let me = me.clone();
+                    let shown = !hidden.iter().any(|h| h == key);
+                    menu = menu.item(PopupMenuItem::new(name).checked(shown).on_click(move |_, _, cx| {
+                        me.update(cx, |v, cx| v.toggle_column(key, cx)).ok();
+                    }));
+                }
+                menu
+            });
         let current = self.view;
         let view_button = |view: ListView, icon: IconName, tip: &'static str| {
             let button = Button::new(SharedString::from(format!("view-{}", view.name())))
@@ -370,6 +417,7 @@ impl Render for TracksView {
                     .children(look_again)
                     .child(div().flex_1())
                     .children(tag_menu)
+                    .child(column_menu)
                     .child(
                         h_flex()
                             .gap_1()
@@ -418,6 +466,8 @@ pub struct TracksTable {
     table: WeakEntity<TracksView>,
     /// Widths the user gave columns, also those of the other view.
     saved_widths: BTreeMap<String, f32>,
+    /// Columns switched off in the Columns menu.
+    hidden: Vec<String>,
     /// Small waveforms for the Waveforms view, by track.
     thumbs: Arc<HashMap<i64, WaveData>>,
 }
@@ -444,13 +494,14 @@ impl TracksTable {
             player,
             table,
             saved_widths: BTreeMap::new(),
+            hidden: Vec::new(),
             thumbs: Arc::default(),
         }
     }
 
     /// The columns of a view, at the widths the user gave them.
     fn set_view(&mut self, view: ListView) {
-        self.columns = columns(view);
+        self.columns = shown_columns(view, &self.hidden);
         for column in &mut self.columns {
             if let Some(&w) = self.saved_widths.get(column.key.as_ref()) {
                 column.width = px(w.clamp(30.0, 1200.0));
@@ -548,12 +599,35 @@ pub fn tag_chip(tag: &str, cx: &App) -> Div {
 }
 
 /// The table's columns in a view, at their first widths.
+/// Columns that can be switched off, with their names in the Columns menu.
+const OPTIONAL: [(&str, &str); 10] = [
+    ("bpm", "BPM"),
+    ("key", "Key"),
+    ("energy", "Energy"),
+    ("style", "Style"),
+    ("tags", "Tags"),
+    ("status", "Status"),
+    ("quality", "File"),
+    ("sources", "From"),
+    ("added", "Added"),
+    ("note", "Note"),
+];
+
+/// The columns of a view, without those switched off.
+fn shown_columns(view: ListView, hidden: &[String]) -> Vec<Column> {
+    let mut columns = columns(view);
+    columns.retain(|c| !hidden.iter().any(|h| h == c.key.as_ref()));
+    columns
+}
+
 fn columns(view: ListView) -> Vec<Column> {
     let waveforms = view == ListView::Waveforms;
-    let mut columns = vec![Column::new("play", "").width(40.)];
-    if waveforms {
-        columns.push(Column::new("art", "").width(56.));
-    }
+    // the Waveforms view's cover plays the track, so it needs no play button
+    let mut columns = vec![if waveforms {
+        Column::new("art", "").width(56.)
+    } else {
+        Column::new("play", "").width(40.)
+    }];
     columns.extend([
         Column::new("artist", "Artist").width(180.).sortable(),
         Column::new("title", "Title").width(260.).sortable(),
@@ -564,6 +638,7 @@ fn columns(view: ListView) -> Vec<Column> {
     columns.extend([
         Column::new("bpm", "BPM").width(64.).sortable(),
         Column::new("key", "Key").width(54.).sortable(),
+        Column::new("energy", "Energy").width(64.).sortable(),
         Column::new("style", "Style").width(130.).sortable(),
         Column::new("tags", "Tags").width(170.),
         Column::new("status", "Status").width(110.).sortable(),
@@ -588,6 +663,7 @@ fn compare(ra: &TrackRow, rb: &TrackRow, key: &str) -> Ordering {
     match key {
         "bpm" => return ra.file.bpm.unwrap_or(0.0).total_cmp(&rb.file.bpm.unwrap_or(0.0)),
         "key" => return camelot(ra).cmp(&camelot(rb)),
+        "energy" => return ra.file.energy.cmp(&rb.file.energy),
         "style" => return ra.file.sound.style().cmp(&rb.file.sound.style()),
         _ => {}
     }
@@ -635,14 +711,30 @@ impl TableDelegate for TracksTable {
         let id = t.id;
         let muted = cx.theme().muted_foreground;
         let cell = match self.columns[col_ix].key.as_ref() {
-            "art" => match self.data.read(cx).snapshot().picture(t) {
-                Some(picture) => img(picture).size(px(44.)).rounded(px(3.)).into_any_element(),
-                None => div()
-                    .size(px(44.))
-                    .rounded(px(3.))
-                    .bg(cx.theme().muted)
-                    .into_any_element(),
-            },
+            "art" => {
+                let picture = self.data.read(cx).snapshot().picture(t);
+                let state = self.player.read(cx).state_of(id);
+                let player = self.player.clone();
+                let file = t.local_path.clone();
+                let label = format!("{} – {}", t.artist, t.full_title());
+                let hint = t.file_duration_s;
+                cover(
+                    SharedString::from(format!("cover-{id}")),
+                    picture,
+                    44.0,
+                    state,
+                    move |_, window, cx| match (state, &file) {
+                        (CoverState::Idle, Some(path)) => {
+                            let (path, label) = (path.clone().into(), label.clone());
+                            player.update(cx, |p, cx| p.play(path, label, id, hint, window, cx));
+                        }
+                        (CoverState::Idle, None) => {}
+                        _ => player.update(cx, |p, cx| p.toggle(cx)),
+                    },
+                    cx,
+                )
+                .into_any_element()
+            }
             "wave" => match self.thumbs.get(&id) {
                 Some(wave) => div()
                     .w_full()
@@ -695,6 +787,10 @@ impl TableDelegate for TracksTable {
             "bpm" => div()
                 .text_color(muted)
                 .child(row.file.bpm.map(|b| format!("{b:.1}")).unwrap_or_default())
+                .into_any_element(),
+            "energy" => div()
+                .text_color(muted)
+                .child(row.file.energy.map(|e| e.to_string()).unwrap_or_default())
                 .into_any_element(),
             "key" => {
                 let notation = self.data.read(cx).settings().analysis.key_notation;
@@ -822,6 +918,7 @@ impl TableDelegate for TracksTable {
                 "status" => t.status.label().to_string(),
                 "bpm" => row.file.bpm.map(|b| format!("{b:.1}")).unwrap_or_default(),
                 "key" => row.file.key.clone().unwrap_or_default(),
+                "energy" => row.file.energy.map(|e| e.to_string()).unwrap_or_default(),
                 "quality" => t.quality(),
                 "sources" => row.sources.join(", "),
                 "added" => t.created_at.format("%Y-%m-%d").to_string(),

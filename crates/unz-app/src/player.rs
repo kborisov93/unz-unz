@@ -19,11 +19,15 @@ use unz_core::analysis::key::Key;
 use unz_core::store::{self, TrackRow};
 
 use crate::audio::Player;
+use crate::cover::{CoverState, cover};
 use crate::data::{AppData, quality_chip};
 use crate::waveform_view::{Seek, WaveData, WaveView};
 
 /// Asks the workspace to show a track's page (a click on the title).
 pub struct OpenTrack(pub i64);
+
+/// A track started, stopped, paused or carried on: covers elsewhere show it.
+pub struct PlayState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum View {
@@ -58,6 +62,8 @@ pub struct PlayerBar {
     view: View,
     /// What the analysis found in the file playing (empty until read).
     wave: WaveData,
+    /// What covers last showed, to tell them when it changes.
+    shown_state: Option<(i64, bool)>,
     /// The position shown, as a clock: where it was and when. See `position`.
     clock: Option<(f64, Instant)>,
     _tick: Option<Task<()>>,
@@ -65,6 +71,7 @@ pub struct PlayerBar {
 }
 
 impl EventEmitter<OpenTrack> for PlayerBar {}
+impl EventEmitter<PlayState> for PlayerBar {}
 
 impl PlayerBar {
     pub fn new(data: Entity<AppData>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -93,6 +100,7 @@ impl PlayerBar {
             view,
             wave: WaveData::default(),
             clock: None,
+            shown_state: None,
             _tick: None,
             _subscriptions: vec![subscription],
         }
@@ -111,10 +119,12 @@ impl PlayerBar {
         self.error = None;
         self.duration_hint = duration_hint;
         self.wave = WaveData::default();
+        self.clock = None;
         if let Err(e) = self.player.play(&path, label, track_id) {
             self.error = Some(format!("Can't play it: {e:#}").into());
         }
         self.read_wave(path, track_id, cx);
+        self.tell_covers(cx);
         // move the seek bar and the playhead along with the music: smoothly
         // when the deck's zoomed waveform scrolls, else four times a second
         self._tick = Some(cx.spawn_in(window, async move |this, cx| {
@@ -131,6 +141,7 @@ impl PlayerBar {
                     if let Some(e) = bar.player.error() {
                         bar.error = Some(format!("Can't play it: {e}").into());
                     }
+                    bar.tell_covers(cx); // a track that ends pauses by itself
                     cx.notify();
                     let smooth = bar.view == View::Deck && !bar.player.paused() && !bar.wave.is_empty();
                     Duration::from_millis(if smooth { 33 } else { 250 })
@@ -212,6 +223,7 @@ impl PlayerBar {
         self._tick = None;
         self.error = None;
         self.wave = WaveData::default();
+        self.tell_covers(cx);
         cx.notify();
     }
 
@@ -236,16 +248,47 @@ impl PlayerBar {
         })
     }
 
-    fn play_button(&self, cx: &mut Context<Self>) -> Button {
-        let paused = self.player.paused();
-        Button::new("player-toggle")
-            .icon(if paused { IconName::Play } else { IconName::Pause })
-            .primary()
-            .tooltip(if paused { "Play" } else { "Pause" })
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.player.toggle_pause();
-                cx.notify();
-            }))
+    /// How a track's cover should look.
+    pub fn state_of(&self, track_id: i64) -> CoverState {
+        match self.playing() {
+            Some(id) if id == track_id && self.player.paused() => CoverState::Paused,
+            Some(id) if id == track_id => CoverState::Playing,
+            _ => CoverState::Idle,
+        }
+    }
+
+    /// Pause, or carry on.
+    pub fn toggle(&mut self, cx: &mut Context<Self>) {
+        self.player.toggle_pause();
+        self.tell_covers(cx);
+        cx.notify();
+    }
+
+    /// Lets the covers elsewhere know when the track or its pause changed.
+    fn tell_covers(&mut self, cx: &mut Context<Self>) {
+        let now = self.playing().map(|id| (id, self.player.paused()));
+        if now != self.shown_state {
+            self.shown_state = now;
+            cx.emit(PlayState);
+        }
+    }
+
+    /// The playing track's picture, which plays and pauses it.
+    fn own_cover(&self, track_id: i64, side: f32, cx: &mut Context<Self>) -> Stateful<Div> {
+        let picture = self
+            .row(cx)
+            .and_then(|r| self.data.read(cx).snapshot().picture(&r.track));
+        let me = cx.entity().downgrade();
+        cover(
+            "player-cover",
+            picture,
+            side,
+            self.state_of(track_id),
+            move |_, _, cx| {
+                me.update(cx, |bar, cx| bar.toggle(cx)).ok();
+            },
+            cx,
+        )
     }
 
     fn close_button(&self, cx: &mut Context<Self>) -> Button {
@@ -285,9 +328,6 @@ impl PlayerBar {
     fn mini(&mut self, label: SharedString, track_id: i64, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let length = self.length();
-        let picture = self
-            .row(cx)
-            .and_then(|r| self.data.read(cx).snapshot().picture(&r.track));
         h_flex()
             .h(px(56.))
             .px_6()
@@ -295,10 +335,7 @@ impl PlayerBar {
             .border_t_1()
             .border_color(cx.theme().border)
             .bg(cx.theme().secondary)
-            .child(self.play_button(cx))
-            .when_some(picture, |row, picture| {
-                row.child(img(picture).size(px(36.)).rounded(px(3.)).flex_none())
-            })
+            .child(self.own_cover(track_id, 40.0, cx))
             .child(
                 div()
                     .id("player-title")
@@ -340,7 +377,6 @@ impl PlayerBar {
         let theme = cx.theme().clone();
         let row = self.row(cx);
         let snapshot = self.data.read(cx).snapshot();
-        let picture = row.as_ref().and_then(|r| snapshot.picture(&r.track));
         let notation = snapshot.settings.analysis.key_notation;
         let at = self.position();
         let length = self.length();
@@ -410,19 +446,7 @@ impl PlayerBar {
                 h_flex()
                     .gap_4()
                     .items_start()
-                    .child(match picture {
-                        Some(picture) => img(picture)
-                            .size(px(148.))
-                            .rounded(px(4.))
-                            .flex_none()
-                            .into_any_element(),
-                        None => div()
-                            .size(px(148.))
-                            .rounded(px(4.))
-                            .flex_none()
-                            .bg(theme.muted)
-                            .into_any_element(),
-                    })
+                    .child(self.own_cover(track_id, 148.0, cx))
                     .child(
                         v_flex()
                             .flex_1()
@@ -476,14 +500,10 @@ impl PlayerBar {
                             .child(waves),
                     ),
             )
-            .child(h_flex().gap_3().child(self.play_button(cx)).child(
-                div().text_sm().text_color(theme.muted_foreground).child(match length {
-                    Some(length) => {
-                        format!("{} / {}  ·  −{}", clock(at), clock(length), clock(length - at))
-                    }
-                    None => clock(at),
-                }),
-            ))
+            .child(div().text_sm().text_color(theme.muted_foreground).child(match length {
+                Some(length) => format!("{} / {}  ·  −{}", clock(at), clock(length), clock(length - at)),
+                None => clock(at),
+            }))
             .into_any_element()
     }
 }

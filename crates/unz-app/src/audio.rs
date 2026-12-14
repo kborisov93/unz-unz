@@ -36,6 +36,9 @@ struct Queue {
     played_frames: u64,
     /// Where in the track the queue starts (after a seek).
     base_secs: f64,
+    /// Seconds between handing audio to the output and hearing it (the sound
+    /// server's buffer and the sound card), measured while playing.
+    delay_secs: f64,
     /// A seek the decoder hasn't done yet.
     seek_to: Option<f64>,
     /// The decoder reached the end of the file.
@@ -164,7 +167,13 @@ impl Player {
             let q = s.queue.lock().unwrap();
             match q.seek_to {
                 Some(target) => target,
-                None if q.rate > 0 => q.base_secs + q.played_frames as f64 / q.rate as f64,
+                None if q.rate > 0 => {
+                    let handed = q.played_frames as f64 / q.rate as f64;
+                    // what's been heard lags what's been handed over; when paused,
+                    // what was handed over plays out, so no lag to take off
+                    let delay = if q.paused { 0.0 } else { q.delay_secs.min(handed) };
+                    q.base_secs + handed - delay
+                }
                 None => 0.0,
             }
         })
@@ -295,6 +304,7 @@ mod output {
                 },
                 ..Default::default()
             };
+            let shared_for_delay = shared.clone();
             let mut samples = Vec::new();
             // called by the client's own thread whenever the server wants more bytes
             let callback = move |bytes: &mut [u8]| -> usize {
@@ -316,6 +326,7 @@ mod output {
             let stream =
                 futures::executor::block_on(client.create_playback_stream(params, callback.as_playback_source()))
                     .context("could not open a sound stream")?;
+            measure_delay(stream.clone(), shared_for_delay, rate);
             Ok(Output {
                 stream: Some(stream),
                 _client: Some(client),
@@ -347,6 +358,29 @@ mod output {
         pub fn rate(&self) -> u32 {
             self.rate
         }
+    }
+
+    /// Asks the sound server twice a second how far behind the sound is: what
+    /// sits in its buffer plus the sound card's own latency. The playhead takes
+    /// it off, so the grid passes the playhead when you hear the beat. Ends when
+    /// the stream closes or the track stops.
+    fn measure_delay(stream: PlaybackStream, shared: Arc<Shared>, rate: u32) {
+        std::thread::spawn(move || {
+            let bytes_per_second = (rate as usize * CHANNELS * 4) as f64;
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                let Ok(t) = futures::executor::block_on(stream.timing_info()) else {
+                    break;
+                };
+                let buffered = (t.write_offset - t.read_offset).max(0) as f64 / bytes_per_second;
+                let delay = (buffered + t.sink_usec as f64 / 1e6).min(1.0);
+                let mut q = shared.queue.lock().unwrap();
+                if q.stop {
+                    break;
+                }
+                q.delay_secs = delay;
+            }
+        });
     }
 
     impl Drop for Output {
@@ -507,5 +541,32 @@ mod tests {
         assert_eq!(out, [0.1, 0.2, 0.3, 0.4, 0.0, 0.0]);
         shared.queue.lock().unwrap().decoded_all = true;
         assert_eq!(shared.fill(&mut out), (0, true));
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod delay_probe {
+    use super::*;
+
+    #[test]
+    #[ignore = "needs a sound server; plays silence"]
+    fn delay_on_this_machine() {
+        let shared = Arc::new(Shared::default());
+        {
+            let mut q = shared.queue.lock().unwrap();
+            q.rate = 44_100;
+            q.samples.extend(std::iter::repeat_n(0.0f32, 44_100 * CHANNELS * 4));
+        }
+        let _out = output::Output::start(shared.clone(), 44_100).unwrap();
+        for _ in 0..6 {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let q = shared.queue.lock().unwrap();
+            println!(
+                "handed {:.3}s  delay {:.3}s",
+                q.played_frames as f64 / 44_100.0,
+                q.delay_secs
+            );
+        }
+        shared.queue.lock().unwrap().stop = true;
     }
 }

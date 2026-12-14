@@ -38,6 +38,7 @@ gpui_kit::assets::icon_assets!(
         CirclePause,
         Maximize2,
         Minimize2,
+        Columns3,
         TriangleAlert,
         Check,
         Tag,

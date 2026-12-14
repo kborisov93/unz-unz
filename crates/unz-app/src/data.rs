@@ -48,6 +48,36 @@ pub struct Snapshot {
     pub slskd: Option<ManagerState>,
     /// Track pictures the worker made (see `unz_core::artwork`), by track id.
     pub art: Arc<HashMap<i64, PathBuf>>,
+    /// A fingerprint of everything above, to skip telling the pages about a
+    /// refresh that changed nothing (see `fingerprint`).
+    stamp: u64,
+}
+
+/// A hash of what the pages show. Every few seconds the database is read again;
+/// most of the time nothing changed, and redrawing the list, re-reading the open
+/// track and so on for nothing makes the player's waveform stutter.
+fn fingerprint(s: &Snapshot) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    // `Debug` prints every field, so a new field can't be forgotten here
+    format!(
+        "{:?}{:?}{:?}{:?}{}{}{:?}{:?}",
+        s.tracks, s.counts, s.sources, s.settings, s.sync_paused, s.downloads_paused, s.now, s.library
+    )
+    .hash(&mut h);
+    let mut art: Vec<_> = s.art.iter().collect();
+    art.sort();
+    art.hash(&mut h);
+    if let Some(w) = &s.worker {
+        // the time of the last tick changes on every tick and isn't shown
+        let w = WorkerState {
+            last_tick: None,
+            ..w.clone()
+        };
+        format!("{w:?}").hash(&mut h);
+    }
+    format!("{:?}", s.slskd).hash(&mut h);
+    h.finish()
 }
 
 impl Snapshot {
@@ -168,6 +198,7 @@ fn load(db: &Database, base: &Settings) -> Result<Snapshot> {
         now: actions::now_playing(&conn)?,
         library: actions::library_stats(&conn)?,
         art: Arc::new(pictures(&settings)),
+        stamp: 0,
         settings,
         worker: None,
         slskd: None,
@@ -257,8 +288,13 @@ impl AppData {
                             snapshot.worker = Some(engine.worker.state());
                             snapshot.slskd = Some(engine.manager.state());
                         }
+                        snapshot.stamp = fingerprint(&snapshot);
+                        let same = data.loaded && data.error.is_none() && snapshot.stamp == data.snapshot.stamp;
                         data.snapshot = snapshot;
                         data.loaded = true;
+                        if same {
+                            return; // nothing new: leave the pages alone
+                        }
                     }
                     // keep showing the last good data
                     Err(e) => data.error = Some(format!("Couldn't read the database: {e:#}").into()),

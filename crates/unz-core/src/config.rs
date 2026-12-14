@@ -374,6 +374,8 @@ impl Default for SoundSettings {
 pub struct UiSettings {
     /// Track table column widths in pixels, by column.
     pub track_columns: std::collections::BTreeMap<String, f32>,
+    /// Track table columns the user switched off, by key ("energy", "note", ...).
+    pub hidden_columns: Vec<String>,
     /// The track table: "list" (one line per track) or "waveforms" (artwork and waveform).
     pub track_view: String,
     /// The player: "mini" (a bar) or "deck" (artwork, waveform with the beat grid, details).
@@ -441,6 +443,7 @@ pub const EDITABLE: &[&str] = &[
     "usb.sources",
     "ui.track_columns",
     "ui.track_view",
+    "ui.hidden_columns",
     "ui.player_view",
     "sound.enabled",
     "sound.write_genre",

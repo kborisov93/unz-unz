@@ -103,8 +103,10 @@ The pages:
     resumes both (amber "Sync partly on" when only one is paused).
   - Both pauses are kept across restarts. Each source can also be paused on the Sources page.
 - **Tracks:** filter by status, by "Low quality", or by sound tag; search (also finds styles and
-  tags), sort, and widen columns (widths are remembered). Two views: **List**, one line per track,
-  and **Waveforms**, taller rows with the track's picture and its waveform. Clicking a row opens
+  tags), sort, widen columns and choose which ones show (**Columns**; all remembered). Two views:
+  **List**, one line per track, and **Waveforms**, taller rows with the track's picture and its
+  waveform. A track's picture is its play button, here, on the track page and in the player (like
+  Spotify's). Clicking a row opens
   the track beside the list (drag the divider; ⤢ makes it a full page); right-click for Play,
   Search again and Ignore.
 - **Review:** the tracks waiting for you to pick a file.
