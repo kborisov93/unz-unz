@@ -14,6 +14,13 @@ are in [docs/learning](docs/learning/README.md).
 
 ## Start it
 
+**Windows, ready to run:** download `unz-unz-<version>-windows-x64.zip` from
+[Releases](https://github.com/kborisov93/unz-unz/releases), unzip it anywhere, and double-click
+`unz-unz.exe` (if SmartScreen warns, "More info" → "Run anyway"). Settings and the library
+database are kept in that folder. Then see step 3 below.
+
+**From source** (macOS, Linux, or Windows):
+
 1. Download this project: on GitHub, **Code > Download ZIP**, then unzip it anywhere.
 2. Double-click the launcher:
    - Windows: **`Start unz-unz.bat`**
