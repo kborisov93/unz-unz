@@ -32,6 +32,7 @@ pub struct Settings {
     pub analysis: AnalysisSettings,
     pub tagging: TaggingSettings,
     pub sound: SoundSettings,
+    pub updates: UpdateSettings,
     pub usb: UsbSettings,
     pub ui: UiSettings,
 }
@@ -53,6 +54,7 @@ impl Default for Settings {
             analysis: AnalysisSettings::default(),
             tagging: TaggingSettings::default(),
             sound: SoundSettings::default(),
+            updates: UpdateSettings::default(),
             usb: UsbSettings::default(),
             ui: UiSettings::default(),
         }
@@ -368,6 +370,21 @@ impl Default for SoundSettings {
     }
 }
 
+/// New versions from the GitHub releases (see `update`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdateSettings {
+    /// Look for a new version once a day. The Windows download installs it
+    /// itself; builds from source say that it's out.
+    pub check: bool,
+}
+
+impl Default for UpdateSettings {
+    fn default() -> Self {
+        UpdateSettings { check: true }
+    }
+}
+
 /// How the app looks: kept across restarts.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -447,6 +464,7 @@ pub const EDITABLE: &[&str] = &[
     "ui.player_view",
     "sound.enabled",
     "sound.write_genre",
+    "updates.check",
 ];
 
 /// Variables of a Docker slskd setup that mean the same as one of our settings.

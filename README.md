@@ -17,7 +17,9 @@ are in [docs/learning](docs/learning/README.md).
 **Windows, ready to run:** download `unz-unz-<version>-windows-x64.zip` from
 [Releases](https://github.com/kborisov93/unz-unz/releases), unzip it anywhere, and double-click
 `unz-unz.exe` (if SmartScreen warns, "More info" → "Run anyway"). Settings and the library
-database are kept in that folder. Then see step 3 below.
+database are kept in that folder. It keeps itself up to date: once a day it looks for a new
+release, installs it (checked against its SHA-256), and offers a restart (Settings → Analysis
+and tags to turn that off; `unz update` does it by hand). Then see step 3 below.
 
 **From source** (macOS, Linux, or Windows):
 

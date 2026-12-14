@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Builds the Windows release zip on Linux/WSL: target/windows-release/unz-unz-<version>-windows-x64.zip
+# and its .sha256; attach both to the GitHub release (the app's updater needs the two).
 #
 # - C code (SQLite/SQLCipher, OpenSSL) is compiled with llvm-mingw, downloaded once into
 #   target/windows-release/llvm-mingw. Rust's matching target is x86_64-pc-windows-gnullvm.
@@ -38,6 +39,8 @@ export CC_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-clang
 export CXX_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-clang++
 export AR_x86_64_pc_windows_gnullvm=llvm-ar
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER=x86_64-w64-mingw32-clang
+# marks this build as the downloadable one, which may replace itself (see unz_core::update)
+export UNZ_RELEASE_BUILD=1
 cargo build --release --target x86_64-pc-windows-gnullvm -p unz-app -p unz-cli
 
 name="unz-unz-$version-windows-x64"
@@ -49,4 +52,7 @@ done
 cp config.example.toml LICENSE "$out/$name/"
 sed "s/@VERSION@/$version/; s/\$/\r/" scripts/windows-readme.txt > "$out/$name/README.txt"
 (cd "$out" && python3 -c "import shutil; shutil.make_archive('$name', 'zip', '.', '$name')")
+# the updater checks downloads against this (upload both to the release)
+(cd "$out" && sha256sum "$name.zip" > "$name.zip.sha256")
 echo "$out/$name.zip"
+echo "$out/$name.zip.sha256"

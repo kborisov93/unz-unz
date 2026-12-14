@@ -466,6 +466,18 @@ impl Render for SettingsPage {
                 form.sound_write_genre,
                 |f, v| f.sound_write_genre = v,
                 cx,
+            ))
+            .child(div().h(px(8.)))
+            .child(check(
+                "check-updates",
+                if unz_core::update::self_updating() {
+                    "Keep unz-unz up to date (looks on GitHub once a day and installs new versions)"
+                } else {
+                    "Tell me when there's a new version (looks on GitHub once a day)"
+                },
+                form.check_updates,
+                |f, v| f.check_updates = v,
+                cx,
             ));
 
         // ---- Bandcamp

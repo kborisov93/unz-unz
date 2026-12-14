@@ -499,6 +499,7 @@ pub struct SettingsForm {
     pub embed_source_art: bool,
     pub sound_enabled: bool,
     pub sound_write_genre: bool,
+    pub check_updates: bool,
     pub discogs_token: String,
 }
 
@@ -534,6 +535,7 @@ impl SettingsForm {
             embed_source_art: s.tagging.embed_source_art,
             sound_enabled: s.sound.enabled,
             sound_write_genre: s.sound.write_genre,
+            check_updates: s.updates.check,
             discogs_token: s.tagging.discogs_token.clone(),
         }
     }
@@ -579,7 +581,7 @@ pub fn save_settings(conn: &Connection, before: &Settings, form: &SettingsForm) 
     if !(40.0 <= form.bpm_min && form.bpm_min * 1.9 <= form.bpm_max && form.bpm_max <= 300.0) {
         bail!("the BPM range must span almost a doubling (e.g. 85 to 175), within 40-300");
     }
-    let values: [(&str, Value); 24] = [
+    let values: [(&str, Value); 25] = [
         ("library_dir", library.display().to_string().into()),
         ("library.scan_dirs", scan_dirs.into()),
         ("library.skip_existing", form.skip_existing.into()),
@@ -603,6 +605,7 @@ pub fn save_settings(conn: &Connection, before: &Settings, form: &SettingsForm) 
         ("tagging.embed_source_art", form.embed_source_art.into()),
         ("sound.enabled", form.sound_enabled.into()),
         ("sound.write_genre", form.sound_write_genre.into()),
+        ("updates.check", form.check_updates.into()),
         ("tagging.discogs_token", form.discogs_token.trim().into()),
     ];
     for (key, value) in values {

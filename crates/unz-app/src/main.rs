@@ -17,6 +17,7 @@ mod settings_page;
 mod sources;
 mod track_page;
 mod tracks;
+mod updater;
 mod usb_page;
 mod waveform_view;
 mod workspace;

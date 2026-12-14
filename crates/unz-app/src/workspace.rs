@@ -19,6 +19,7 @@ use crate::settings_page::SettingsPage;
 use crate::sources::SourcesPage;
 use crate::track_page::{Expand, GoBack, TrackPage};
 use crate::tracks::{Filter, TracksView};
+use crate::updater::Updater;
 use crate::usb_page::UsbPage;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -55,6 +56,7 @@ pub struct Workspace {
     settings: Entity<SettingsPage>,
     track: Entity<TrackPage>,
     player: Entity<PlayerBar>,
+    updater: Entity<Updater>,
     page: Page,
     /// Where "Back" on a track's page goes.
     previous: Page,
@@ -73,6 +75,7 @@ impl Workspace {
         let usb = cx.new(|cx| UsbPage::new(data.clone(), window, cx));
         let settings = cx.new(|cx| SettingsPage::new(data.clone(), window, cx));
         let track = cx.new(|cx| TrackPage::new(data.clone(), player.clone(), window, cx));
+        let updater = cx.new(|cx| Updater::new(data.clone(), cx));
         let subscriptions = vec![
             // redraw the header when new data arrives
             cx.observe(&data, |_, _, cx| cx.notify()),
@@ -108,6 +111,7 @@ impl Workspace {
             settings,
             track,
             player,
+            updater,
             page: Page::Overview,
             previous: Page::Overview,
             docked: false,
@@ -264,6 +268,7 @@ impl Workspace {
                 };
                 row.child(div().max_w(px(420.)).truncate().text_xs().text_color(color).child(text))
             })
+            .child(self.updater.clone())
             .child(toggle)
     }
 }

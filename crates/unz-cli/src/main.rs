@@ -150,6 +150,13 @@ enum Command {
     /// Make each track's picture (the file's cover, else the source's picture; a file
     /// without a cover gets that picture too). The worker does this by itself.
     Artwork,
+    /// Look for a new version. The Windows download installs it (it then runs from
+    /// the next start); builds from source say where to get it.
+    Update {
+        /// Install from a downloaded zip instead (its .sha256 file must sit next to it).
+        #[arg(long)]
+        zip: Option<PathBuf>,
+    },
     /// Files that sound worse than they should, and the hunt for better versions.
     #[command(subcommand)]
     Quality(QualityCommand),
@@ -409,6 +416,7 @@ fn run(command: Command) -> Result<i32> {
         }
         Command::Quality(cmd) => quality_command(&db.connect()?, cmd),
         Command::Sound(cmd) => sound_command(&db.connect()?, &s, cmd),
+        Command::Update { zip } => update(zip),
         Command::Artwork => {
             let conn = db.connect()?;
             let web = unz_core::tagging::online::UreqWeb::default();
@@ -926,6 +934,33 @@ fn dur(seconds: Option<f64>) -> String {
 }
 
 /// Prints rows in aligned columns; very long cells are cut.
+fn update(zip: Option<PathBuf>) -> Result<i32> {
+    use unz_core::update;
+    let dir = std::env::current_exe()?
+        .parent()
+        .context("where this program is")?
+        .to_path_buf();
+    if let Some(zip) = zip {
+        let mut sha = zip.clone().into_os_string();
+        sha.push(".sha256");
+        update::replace(&std::fs::read(&zip)?, &std::fs::read_to_string(&sha)?, &dir)?;
+        println!("Installed from {}; it runs from the next start.", zip.display());
+        return Ok(0);
+    }
+    let Some(release) = update::check()? else {
+        println!("unz-unz {} is the latest version.", update::VERSION);
+        return Ok(0);
+    };
+    if !update::self_updating() {
+        println!("Version {} is out: {}", release.version, release.page);
+        return Ok(0);
+    }
+    println!("Getting version {}…", release.version);
+    update::install(&release, &dir)?;
+    println!("Version {} is installed; it runs from the next start.", release.version);
+    Ok(0)
+}
+
 fn analyze(db: &Database, s: &Settings, files: Vec<PathBuf>, compare: bool) -> Result<i32> {
     let notation = s.analysis.key_notation;
     let key = |k: Option<Key>| k.map_or("-".into(), |k| k.written(notation));

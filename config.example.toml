@@ -98,6 +98,10 @@ sync_interval_min = 360 # re-read sources every 6 hours
 # the style it hears replaces the genre in downloaded files
 # write_genre = true
 
+[updates]
+# look on GitHub once a day for a new version (the Windows download installs it itself)
+# check = true
+
 [usb]
 # the USB stick (its top folder) last exported to
 # target = "/media/you/STICK"

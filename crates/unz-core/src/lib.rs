@@ -30,4 +30,5 @@ pub mod sync;
 pub mod tagging;
 #[cfg(test)]
 mod testutil;
+pub mod update;
 pub mod worker;
