@@ -111,6 +111,9 @@ impl Default for SlskdSettings {
 pub struct SoulseekSettings {
     pub username: String,
     pub password: String,
+    /// The folders others can browse and download from. Empty: the library
+    /// (`library_dir`), wherever it is. See `Settings::shared_dirs`.
+    pub shared_dirs: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -479,6 +482,7 @@ pub const EDITABLE: &[&str] = &[
     "worker.downloads_paused",
     "soulseek.username",
     "soulseek.password",
+    "soulseek.shared_dirs",
     "slskd.api_key",
     "slskd.web_password",
     "quality.check_downloads",
@@ -515,6 +519,15 @@ const DOCKER_NAMES: &[(&str, &str)] = &[
 ];
 
 impl Settings {
+    /// The folders shared on Soulseek: `soulseek.shared_dirs`, or the library.
+    pub fn shared_dirs(&self) -> Vec<PathBuf> {
+        if self.soulseek.shared_dirs.is_empty() {
+            vec![crate::library::expand_home(&self.library_dir.to_string_lossy())]
+        } else {
+            self.soulseek.shared_dirs.clone()
+        }
+    }
+
     /// The folder with the database; caches (spectrograms...) go below it.
     pub fn data_dir(&self) -> PathBuf {
         self.db_path.parent().unwrap_or(Path::new(".")).to_path_buf()

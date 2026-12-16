@@ -430,14 +430,14 @@ impl AppData {
         });
     }
 
-    /// Saves the settings page; restarts our slskd if the library moved (it shares
-    /// that folder) and rescans the library.
+    /// Saves the settings page; restarts our slskd if it shares other folders now,
+    /// and rescans the library.
     pub fn save_settings(&mut self, form: SettingsForm, cx: &mut Context<Self>) {
         let manager = self.engine.as_ref().map(|e| e.manager.clone());
         let worker_runs = self.engine.is_some();
         self.run(cx, move |db, settings| {
             let saved = actions::save_settings(&db.connect()?, settings, &form)?;
-            if saved.library_moved
+            if saved.shares_changed
                 && let Some(manager) = manager
             {
                 std::thread::spawn(move || {

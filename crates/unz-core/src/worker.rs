@@ -51,6 +51,8 @@ pub struct WorkerState {
     pub analysis_threads: usize,
     /// Searches in the last 24 hours, and the most allowed (`search.daily_cap`).
     pub searches_today: Option<(u32, u32)>,
+    /// What our slskd shares with others, as of its last scan.
+    pub shared: Option<crate::slskd::Shared>,
 }
 
 impl WorkerState {
@@ -175,6 +177,9 @@ fn run(
     let mut slskd_key = (String::new(), String::new());
     let (mut last_sync, mut last_scan): (Option<Instant>, Option<Instant>) = (None, None);
     let mut tick_s = base.worker.tick_s;
+    // the library as of slskd's last share scan (files, newest id), and when that was
+    let mut shared_library: Option<(i64, i64)> = None;
+    let mut last_share_scan: Option<Instant> = None;
 
     while !control.stopped() {
         // Each step stands alone: an error or even a crash in one is logged and
@@ -268,6 +273,24 @@ fn run(
             });
             if pipe.playlists_dirty {
                 step("writing the playlists", &mut errors, || pipe.write_playlists());
+            }
+            // slskd scans the shared folders only when asked: after new tracks
+            // arrive, at most every 10 minutes (else others can't see them)
+            if manager.as_ref().is_some_and(|m| m.ready()) {
+                step("sharing", &mut errors, || {
+                    let library: (i64, i64) = pipe.conn_mut().query_row(
+                        "SELECT count(*), coalesce(max(id), 0) FROM library_files",
+                        [],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )?;
+                    if shared_library != Some(library) && last_share_scan.is_none_or(|t| t.elapsed().as_secs() >= 600) {
+                        pipe.client().rescan_shares()?;
+                        log::debug!("asked slskd to rescan the shared folders");
+                        (shared_library, last_share_scan) = (Some(library), Some(Instant::now()));
+                    }
+                    state.lock().unwrap().shared = Some(pipe.client().shared()?);
+                    Ok(())
+                });
             }
             if let Some((count, _)) = step("counting searches", &mut errors, || pipe.search_history()) {
                 state.lock().unwrap().searches_today = Some((count, settings.search.daily_cap));

@@ -138,6 +138,28 @@ pub struct SlskdClient {
     agent: Agent,
 }
 
+/// What slskd shares.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Shared {
+    pub files: u64,
+    pub folders: u64,
+}
+
+impl Shared {
+    /// `GET /shares` answers `{host: [share, ...]}`; each share has counts after
+    /// a scan (`files`, `directories`), and excluded ones have `isExcluded`.
+    fn from_answer(answer: &Value) -> Shared {
+        let shares = answer.as_object().into_iter().flat_map(|hosts| hosts.values());
+        let shares = shares.filter_map(Value::as_array).flatten();
+        let mut total = Shared::default();
+        for share in shares.filter(|s| s["isExcluded"] != true) {
+            total.files += share["files"].as_u64().unwrap_or(0);
+            total.folders += share["directories"].as_u64().unwrap_or(0);
+        }
+        total
+    }
+}
+
 impl SlskdClient {
     pub fn new(base_url: &str, api_key: &str) -> SlskdClient {
         let config = Agent::config_builder()
@@ -192,6 +214,29 @@ impl SlskdClient {
             .header("X-API-Key", &self.api_key)
             .send_json(body);
         self.finish(&format!("POST {path}"), answer)
+    }
+
+    fn put(&self, path: &str) -> Result<Value> {
+        let answer = self
+            .agent
+            .put(self.url(path))
+            .header("X-API-Key", &self.api_key)
+            .send_empty();
+        self.finish(&format!("PUT {path}"), answer)
+    }
+
+    /// How many files and folders slskd shares, as of its last scan.
+    pub fn shared(&self) -> Result<Shared> {
+        Ok(Shared::from_answer(&self.get("/shares")?))
+    }
+
+    /// Asks slskd to scan the shared folders again (new files become visible to
+    /// others). Fine if a scan is already running.
+    pub fn rescan_shares(&self) -> Result<()> {
+        match self.put("/shares") {
+            Err(e) if e.to_string().contains("-> 409") => Ok(()), // already scanning
+            other => other.map(drop),
+        }
     }
 
     fn delete(&self, path: &str) -> Result<Value> {
@@ -509,6 +554,23 @@ mod tests {
             format!("{err:#}").contains("cannot reach slskd at http://127.0.0.1:9/api/v0"),
             "{err:#}"
         );
+    }
+
+    #[test]
+    fn shares_are_counted_without_excluded_ones() {
+        let answer = json!({"local": [
+            {"id": "a", "localPath": "/music", "isExcluded": false, "directories": 12, "files": 340},
+            {"id": "b", "localPath": "/more", "isExcluded": false, "directories": 2, "files": 10},
+            {"id": "c", "localPath": "/music/private", "isExcluded": true, "directories": null, "files": null},
+        ]});
+        assert_eq!(
+            Shared::from_answer(&answer),
+            Shared {
+                files: 350,
+                folders: 14
+            }
+        );
+        assert_eq!(Shared::from_answer(&json!({})), Shared::default());
     }
 
     #[test]

@@ -19,6 +19,8 @@ downloads_dir = "data/slskd/downloads"
 # [soulseek]
 # username = ""
 # password = ""
+# folders others can browse and download from (the built-in slskd); empty: the library
+# shared_dirs = ["/music/unz-unz", "/music/older"]
 
 [search]
 timeout_s = 15          # how long slskd collects responses per search

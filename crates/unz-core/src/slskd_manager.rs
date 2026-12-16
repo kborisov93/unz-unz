@@ -94,7 +94,8 @@ pub fn process_env(s: &Settings) -> HashMap<&'static str, String> {
             .display()
             .to_string()
     };
-    let library = crate::library::expand_home(&s.library_dir.to_string_lossy());
+    // slskd takes a list as items separated by ";"
+    let shared: Vec<String> = s.shared_dirs().iter().map(|d| absolute(d)).collect();
     HashMap::from([
         ("SLSKD_HTTP_IP_ADDRESS", "127.0.0.1".into()), // only this computer can reach the web UI / API
         ("SLSKD_HTTP_PORT", http_port(&s.slskd.url).to_string()),
@@ -109,7 +110,11 @@ pub fn process_env(s: &Settings) -> HashMap<&'static str, String> {
         ("SLSKD_SLSK_USERNAME", s.soulseek.username.clone()),
         ("SLSKD_SLSK_PASSWORD", s.soulseek.password.clone()),
         ("SLSKD_SLSK_LISTEN_PORT", s.slskd.listen_port.to_string()),
-        ("SLSKD_SHARED_DIR", absolute(&library)),
+        ("SLSKD_SHARED_DIR", shared.join(";")),
+        // slskd scans the shared folders when it starts; the worker asks for a
+        // rescan when tracks arrive. This also rescans every 6 hours, for files
+        // put into the folders some other way.
+        ("SLSKD_SHARE_CACHE_RETENTION", "360".into()),
         ("SLSKD_DOWNLOADS_DIR", absolute(&s.slskd.downloads_dir)),
         ("SLSKD_NO_LOGO", "true".into()),
         ("DOTNET_SYSTEM_GLOBALIZATION_INVARIANT", "1".into()), // Linux without libicu
@@ -450,6 +455,14 @@ mod tests {
         assert!(asset_name("0.26.2", "freebsd", "x86_64").is_err());
     }
 
+    fn env_shared(s: &Settings) -> Vec<String> {
+        let env = process_env(s);
+        env["SLSKD_SHARED_DIR"]
+            .split(';')
+            .map(|d| d.replace('\\', "/"))
+            .collect()
+    }
+
     #[test]
     fn environment_for_slskd() {
         let mut s = Settings::default();
@@ -462,6 +475,11 @@ mod tests {
         assert_eq!(env["SLSKD_API_KEY"], "cidr=127.0.0.1/32,::1/128;k");
         assert_eq!(env["SLSKD_SLSK_USERNAME"], "someone");
         assert!(Path::new(&env["SLSKD_DOWNLOADS_DIR"]).is_absolute());
+        // the library is shared unless other folders are chosen
+        s.library_dir = "/music/new".into();
+        assert_eq!(env_shared(&s), ["/music/new"]);
+        s.soulseek.shared_dirs = vec!["/music/new".into(), "/old/collection".into()];
+        assert_eq!(env_shared(&s), ["/music/new", "/old/collection"]);
         assert_eq!(http_port("http://127.0.0.1"), 5030);
     }
 

@@ -2,7 +2,7 @@
 //! a track's details, what's going on right now, and track and source actions.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 use chrono::NaiveDateTime;
@@ -478,6 +478,8 @@ pub struct SettingsForm {
     pub library_dir: String,
     /// One folder per line.
     pub scan_dirs: String,
+    /// The folders shared on Soulseek, one per line.
+    pub shared_dirs: String,
     pub lossless_formats: Vec<String>,
     pub skip_existing: bool,
     pub write_playlists: bool,
@@ -514,6 +516,12 @@ impl SettingsForm {
                 .map(|d| d.display().to_string())
                 .collect::<Vec<_>>()
                 .join("\n"),
+            shared_dirs: s
+                .shared_dirs()
+                .iter()
+                .map(|d| d.display().to_string())
+                .collect::<Vec<_>>()
+                .join("\n"),
             lossless_formats: s.matching.lossless_formats.clone(),
             skip_existing: s.library.skip_existing,
             write_playlists: s.library.write_playlists,
@@ -545,6 +553,8 @@ impl SettingsForm {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Saved {
     pub library_moved: bool,
+    /// Other folders are shared now: slskd needs a restart.
+    pub shares_changed: bool,
 }
 
 /// Checks the form and stores it (over `config.toml`). Creates the library folder.
@@ -577,11 +587,35 @@ pub fn save_settings(conn: &Connection, before: &Settings, form: &SettingsForm) 
         .map(|l| crate::library::expand_home(l).display().to_string())
         .collect();
     std::fs::create_dir_all(&library)?;
+    // shared folders: just the library (old or new) is stored as "none chosen",
+    // so the sharing follows the library when it moves
+    let mut shared: Vec<PathBuf> = Vec::new();
+    for line in form.shared_dirs.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let dir = crate::library::expand_home(line);
+        if !shared.contains(&dir) {
+            shared.push(dir);
+        }
+    }
+    let untouched = before.soulseek.shared_dirs.is_empty() && shared == before.shared_dirs();
+    if untouched || shared == [library.clone()] {
+        shared.clear();
+    }
+    if let Some(missing) = shared.iter().find(|d| !d.is_dir()) {
+        bail!("the shared folder {} doesn't exist", missing.display());
+    }
     let browser = Some(form.bandcamp_browser.trim()).filter(|b| !b.is_empty());
     if !(40.0 <= form.bpm_min && form.bpm_min * 1.9 <= form.bpm_max && form.bpm_max <= 300.0) {
         bail!("the BPM range must span almost a doubling (e.g. 85 to 175), within 40-300");
     }
-    let values: [(&str, Value); 25] = [
+    let values: [(&str, Value); 26] = [
+        (
+            "soulseek.shared_dirs",
+            shared
+                .iter()
+                .map(|d| d.display().to_string())
+                .collect::<Vec<_>>()
+                .into(),
+        ),
         ("library_dir", library.display().to_string().into()),
         ("library.scan_dirs", scan_dirs.into()),
         ("library.skip_existing", form.skip_existing.into()),
@@ -611,8 +645,17 @@ pub fn save_settings(conn: &Connection, before: &Settings, form: &SettingsForm) 
     for (key, value) in values {
         config::save(conn, key, value)?;
     }
+    let after = config::Settings {
+        library_dir: library.clone(),
+        soulseek: config::SoulseekSettings {
+            shared_dirs: shared,
+            ..before.soulseek.clone()
+        },
+        ..before.clone()
+    };
     Ok(Saved {
         library_moved: library != before.library_dir,
+        shares_changed: after.shared_dirs() != before.shared_dirs(),
     })
 }
 
@@ -823,13 +866,32 @@ mod tests {
             .contains("format")
         );
 
+        assert!(bad(&|f| f.shared_dirs = "/no/such/folder".into()).contains("doesn't exist"));
+
+        // the library moves, the shared box untouched: sharing follows the library
         assert_eq!(
             save_settings(&conn, &before, &form).unwrap(),
-            Saved { library_moved: true }
+            Saved {
+                library_moved: true,
+                shares_changed: true
+            }
         );
         assert!(dir.path().join("lib").is_dir());
         let after = before.with_overrides(&conn).unwrap();
         assert_eq!(after.library.scan_dirs, [Path::new("/a"), Path::new("/b")]);
+        assert_eq!(after.shared_dirs(), [dir.path().join("lib")]);
+
+        // another folder too
+        let mut more = SettingsForm::from_settings(&after);
+        more.shared_dirs.push_str(&format!("\n{}\n", dir.path().display()));
+        assert!(save_settings(&conn, &after, &more).unwrap().shares_changed);
+        let after = after.with_overrides(&conn).unwrap();
+        assert_eq!(after.shared_dirs(), [dir.path().join("lib"), dir.path().to_path_buf()]);
+        assert!(
+            !save_settings(&conn, &after, &SettingsForm::from_settings(&after))
+                .unwrap()
+                .shares_changed
+        );
         assert_eq!(SettingsForm::from_settings(&after).library_dir, form.library_dir);
 
         assert!(save_setup(&conn, &after, "me", "", "").is_err()); // no password saved yet

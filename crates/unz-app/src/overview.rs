@@ -143,12 +143,17 @@ impl Render for OverviewPage {
                 .child(muted(
                     format!(
                         "Soulseek: {slskd} · last step {} · last sync {} · library scanned {}{} · {} files analysed \
-                         at once{}",
+                         at once{}{}",
                         ago(w.last_tick),
                         ago(w.last_sync),
                         ago(w.last_scan),
                         w.library_files.map(|n| format!(" ({n} files)")).unwrap_or_default(),
                         w.analysis_threads,
+                        match w.shared {
+                            Some(s) if s.files == 0 => " · sharing no files yet".to_owned(),
+                            Some(s) => format!(" · sharing {} files", s.files),
+                            None => String::new(),
+                        },
                         match w.searches_today {
                             Some((n, cap)) if n >= cap => format!(
                                 " · {n} searches in the last 24 hours: the daily limit, so searching waits \

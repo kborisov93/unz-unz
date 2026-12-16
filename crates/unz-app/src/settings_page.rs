@@ -20,6 +20,7 @@ pub struct SettingsPage {
     password: Entity<InputState>,
     library_dir: Entity<InputState>,
     scan_dirs: Entity<TextareaState>,
+    shared_dirs: Entity<TextareaState>,
     auto_threshold: Entity<InputState>,
     review_threshold: Entity<InputState>,
     bandcamp_browser: Entity<InputState>,
@@ -42,6 +43,7 @@ impl SettingsPage {
         let password = cx.new(|cx| InputState::new(window, cx).placeholder("Password").masked(true));
         let library_dir = input("Download folder", window, cx);
         let scan_dirs = cx.new(|cx| TextareaState::new(window, cx).rows(4));
+        let shared_dirs = cx.new(|cx| TextareaState::new(window, cx).rows(3));
         let auto_threshold = input("85", window, cx);
         let review_threshold = input("60", window, cx);
         let bandcamp_browser = input("firefox", window, cx);
@@ -60,6 +62,7 @@ impl SettingsPage {
             password,
             library_dir,
             scan_dirs,
+            shared_dirs,
             auto_threshold,
             review_threshold,
             bandcamp_browser,
@@ -109,6 +112,8 @@ impl SettingsPage {
             .update(cx, |s, cx| s.set_placeholder(password_placeholder, window, cx));
         let dirs = form.scan_dirs.clone();
         self.scan_dirs.update(cx, |s, cx| s.set_value(dirs, window, cx));
+        let dirs = form.shared_dirs.clone();
+        self.shared_dirs.update(cx, |s, cx| s.set_value(dirs, window, cx));
         self.form = form;
         self.filled = true;
         cx.notify();
@@ -119,6 +124,7 @@ impl SettingsPage {
         let mut form = self.form.clone();
         form.library_dir = self.library_dir.read(cx).value().to_string();
         form.scan_dirs = self.scan_dirs.read(cx).value().to_string();
+        form.shared_dirs = self.shared_dirs.read(cx).value().to_string();
         form.bandcamp_browser = self.bandcamp_browser.read(cx).value().to_string();
         let (Some(auto), Some(review)) = (number(&self.auto_threshold, cx), number(&self.review_threshold, cx)) else {
             self.data.update(cx, |d, cx| {
@@ -247,8 +253,7 @@ impl Render for SettingsPage {
         let library = panel("Library", cx)
             .child(hint(
                 "Download folder: finished tracks go here as \"Artist - Title (Mix).ext\", or in a source's own \
-                 folder (set on the Sources page). It's also shared on Soulseek (read-only), which the network \
-                 expects from everyone.",
+                 folder (set on the Sources page).",
                 cx,
             ))
             .child(
@@ -284,6 +289,36 @@ impl Render for SettingsPage {
                     })
                     .label("Add a folder…"),
                 ),
+            )
+            .child(hint(
+                "Shared on Soulseek, one folder per line: others can browse and download from these (read-only), \
+                 which the network expects from everyone. At first it's the download folder; add more or change \
+                 it, like in the Soulseek app.",
+                cx,
+            ))
+            .child(Textarea::new(&self.shared_dirs))
+            .child(
+                h_flex()
+                    .gap_3()
+                    .child(
+                        crate::folder::choose_button("add-shared-dir", cx, |this: &mut Self, path, window, cx| {
+                            this.shared_dirs.update(cx, |s, cx| {
+                                let mut lines = s.value().trim_end().to_string();
+                                if !lines.is_empty() {
+                                    lines.push('\n');
+                                }
+                                lines.push_str(&crate::folder::text(&path));
+                                s.set_value(lines, window, cx);
+                            });
+                        })
+                        .label("Share a folder…"),
+                    )
+                    .when_some(snapshot.worker.as_ref().and_then(|w| w.shared), |row, shared| {
+                        row.child(hint(
+                            format!("Now sharing {} files in {} folders.", shared.files, shared.folders),
+                            cx,
+                        ))
+                    }),
             )
             .child(check(
                 "skip-existing",

@@ -19,6 +19,9 @@ downloads update themselves.
   last 24 hours used. When the daily limit stops searching, it says so.
 
 ### New
+- **Choose what you share on Soulseek.** Settings → Library → "Shared on Soulseek": the
+  download folder at first. Add more folders or change it, like in the Soulseek app. The
+  Worker panel and Settings show how many files are shared.
 - **An MCP server** (`unz mcp`) lets an AI assistant such as Claude look through the
   library and fix things in bulk: wrong artists, searches that need other words, sources
   to pause. See the README for setup.
@@ -27,6 +30,10 @@ downloads update themselves.
   selected and copied.
 
 ### Fixed
+- **Your downloads weren't shared.** slskd looks at the shared folder only when it starts,
+  and on a first start the folder is still empty. So others saw 0 files, and some sent
+  messages asking you to share. Now it looks again whenever new tracks arrive (at most every
+  10 minutes), and every 6 hours.
 - **Titles written "Artist -- Title"** (a double dash) got the channel's name as artist,
   so they were searched for under the wrong name. Tracks saved that way are corrected
   and searched for again.
