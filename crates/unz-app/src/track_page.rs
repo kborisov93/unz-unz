@@ -902,32 +902,41 @@ impl Render for TrackPage {
             });
 
         let sources = detail.items.iter().enumerate().map(|(i, item)| {
-            let url = item.url.clone();
-            h_flex()
-                .gap_2()
+            v_flex()
+                .gap_0p5()
                 .text_sm()
-                .child(div().text_color(theme.muted_foreground).child(format!(
-                    "from {}{}:",
-                    item.source_name,
-                    item.position.map(|p| format!(" #{}", p + 1)).unwrap_or_default()
-                )))
-                .child(div().truncate().child(item.raw_title.clone()))
-                .when(item.removed, |row| {
-                    row.child(
-                        div()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().flex_none().text_color(theme.muted_foreground).child(format!(
+                            "from {}{}:",
+                            item.source_name,
+                            item.position.map(|p| format!(" #{}", p + 1)).unwrap_or_default()
+                        )))
+                        .child(div().flex_1().min_w_0().truncate().child(item.raw_title.clone()))
+                        .when(item.removed, |row| {
+                            row.child(
+                                div()
+                                    .flex_none()
+                                    .text_xs()
+                                    .text_color(theme.yellow)
+                                    .child("(removed from the list)"),
+                            )
+                        }),
+                )
+                .when_some(item.url.clone(), |col, url| {
+                    col.child(
+                        h_flex()
+                            .gap_1()
                             .text_xs()
-                            .text_color(theme.yellow)
-                            .child("(removed from the list)"),
-                    )
-                })
-                .when_some(url, |row, url| {
-                    row.child(
-                        Button::new(SharedString::from(format!("site-{i}")))
-                            .icon(IconName::ExternalLink)
-                            .label(format!("Open on {}", site_name(item.source_kind)))
-                            .ghost()
-                            .xsmall()
-                            .on_click(move |_, _, cx| cx.open_url(&url)),
+                            .text_color(theme.muted_foreground)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(crate::text::selectable(("source-url", i), &url)),
+                            )
+                            .children(link_buttons(("source", i), &url, item.source_kind)),
                     )
                 })
         });
@@ -937,6 +946,11 @@ impl Render for TrackPage {
             .first()
             .map(|item| format!("from {}", item.source_name))
             .unwrap_or_default();
+        // the first source's page: always in reach, not only in "Where it's from"
+        let link = detail
+            .items
+            .iter()
+            .find_map(|item| item.url.clone().map(|url| (url, item.source_kind)));
         let top = v_flex()
             .gap_2()
             .child(
@@ -984,7 +998,8 @@ impl Render for TrackPage {
                                             .text_color(theme.muted_foreground)
                                             .child(facts.join(" · ")),
                                     )
-                                    .child(div().text_xs().text_color(theme.muted_foreground).child(from)),
+                                    .child(div().text_xs().text_color(theme.muted_foreground).child(from))
+                                    .when_some(link, |row, (url, kind)| row.children(link_buttons("top", &url, kind))),
                             ),
                     )
                     .child(nav),
@@ -1569,6 +1584,26 @@ fn ago_text(stored: &str) -> String {
     chrono::NaiveDateTime::parse_from_str(stored, "%Y-%m-%d %H:%M:%S%.f")
         .map(|t| ago(Some(t)))
         .unwrap_or_else(|_| stored.to_string())
+}
+
+/// "Open on YouTube" and a button that copies the link.
+fn link_buttons(id: impl Into<ElementId>, url: &str, kind: unz_core::models::SourceKind) -> [Button; 2] {
+    let id: ElementId = id.into();
+    let (open_url, copy_url) = (url.to_owned(), url.to_owned());
+    [
+        Button::new((id.clone(), "open"))
+            .icon(IconName::ExternalLink)
+            .label(format!("Open on {}", site_name(kind)))
+            .ghost()
+            .xsmall()
+            .on_click(move |_, _, cx| cx.open_url(&open_url)),
+        Button::new((id, "copy"))
+            .icon(IconName::Copy)
+            .tooltip("Copy the link")
+            .ghost()
+            .xsmall()
+            .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy_url.clone()))),
+    ]
 }
 
 fn site_name(kind: unz_core::models::SourceKind) -> &'static str {
