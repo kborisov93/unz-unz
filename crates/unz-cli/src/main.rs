@@ -75,6 +75,10 @@ enum Command {
     Playlists,
     /// Track counts by status.
     Status,
+    /// Lets an AI assistant (e.g. Claude) look through the library and fix it:
+    /// an MCP server on stdin and stdout. Add this program with the argument
+    /// `mcp` to the assistant's MCP servers (see the README).
+    Mcp,
     /// List tracks, newest first.
     Tracks {
         /// Only this status (e.g. needs_review, not_found).
@@ -342,6 +346,11 @@ fn run(command: Command) -> Result<i32> {
             Ok(0)
         }
         Command::Status => status(&db.connect()?),
+        Command::Mcp => {
+            // stdout carries the protocol: anything else printed there would break it (logs go to stderr)
+            unz_core::mcp::serve(&db, std::io::stdin().lock(), std::io::stdout().lock())?;
+            Ok(0)
+        }
         Command::Tracks { status, limit } => tracks(&db.connect()?, status.as_deref(), limit),
         Command::Candidates { track_id, misses } => candidates(&db.connect()?, track_id, misses),
         Command::Pick { track_id, candidate_id } => {

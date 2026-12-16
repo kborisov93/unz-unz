@@ -198,7 +198,45 @@ unz usb check /media/you/STICK
 unz rekordbox data/rekordbox.xml
 unz slskd check               # is slskd up and logged in?
 unz slskd search "anything"   # raw Soulseek search
+unz mcp                       # for an AI assistant: see below
 ```
+
+## Fixing the library with an AI assistant (MCP)
+
+`unz mcp` lets an assistant such as Claude look through the library and fix things in
+bulk. Examples:
+- "find tracks whose artist is the channel's name and take the artist from the title";
+- "search again for everything not found, with shorter search words";
+- "which sources have the most tracks missing?"
+
+It uses the same database as the app, even while the app is open, and the app shows the
+changes within a few seconds. Downloaded files are never renamed or touched.
+
+**Claude Desktop:** Settings → Developer → Edit Config. In `claude_desktop_config.json`,
+add the server and restart Claude:
+
+```json
+{
+  "mcpServers": {
+    "unz-unz": {
+      "command": "C:\\Users\\you\\unz-unz-0.1.3-windows-x64\\unz.exe",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Use the path of `unz.exe` in the folder you unzipped. On a Mac, use
+`/Applications/unz-unz.app/Contents/MacOS/unz`.
+
+**Claude Code:** `claude mcp add unz-unz -- "C:\Users\you\unz-unz-0.1.3-windows-x64\unz.exe" mcp`
+
+The tools:
+- `overview`, `find_tracks` (by text, status, source, "artist is the channel", downloaded or
+  not) and `get_track`, to look;
+- `edit_tracks`, `search_again`, `ignore_tracks` and `fix_channel_artists`, to fix tracks;
+- `list_sources`, `add_source` and `set_source_enabled`, for sources;
+- `query`, for read-only SQL on anything else.
 
 ## How tracks move
 

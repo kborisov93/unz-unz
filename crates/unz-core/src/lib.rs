@@ -16,6 +16,7 @@ pub mod fuzz;
 pub mod library;
 pub mod library_index;
 pub mod matcher;
+pub mod mcp;
 pub mod models;
 pub mod normalize;
 pub mod pipeline;

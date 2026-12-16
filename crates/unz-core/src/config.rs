@@ -405,13 +405,21 @@ impl Default for UpdateSettings {
     }
 }
 
-/// Where a Mac app keeps its settings and library database:
-/// `~/Library/Application Support/unz-unz`. `None` outside an `.app`.
+/// Where the downloadable app keeps its settings and library database, whatever
+/// folder it was started from (a shortcut, or an assistant starting `unz mcp`):
+/// a Mac app in `~/Library/Application Support/unz-unz`, the Windows download in
+/// its own folder (`data` next to the programs). `None` for a build from source,
+/// which uses the folder it's started in.
 pub fn app_home() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    crate::update::app_bundle(&exe)?;
-    let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join("Library/Application Support/unz-unz"))
+    if crate::update::app_bundle(&exe).is_some() {
+        let home = std::env::var_os("HOME")?;
+        return Some(PathBuf::from(home).join("Library/Application Support/unz-unz"));
+    }
+    if cfg!(windows) && option_env!("UNZ_RELEASE_BUILD").is_some() {
+        return exe.parent().map(Path::to_path_buf);
+    }
+    None
 }
 
 /// How the app looks: kept across restarts.

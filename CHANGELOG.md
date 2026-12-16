@@ -4,6 +4,35 @@ What changed in each version of unz-unz. The downloads are on the
 [Releases](https://github.com/kborisov93/unz-unz/releases) page; the Windows and Mac
 downloads update themselves.
 
+## 0.1.3 (2026-12-16)
+
+### Faster
+- **More downloads at once.** A download waiting in another person's upload queue no
+  longer holds up the rest. Measured on an older library, such waits used 87% of the
+  download slots while found tracks queued behind them. Now up to 5 download at once, and
+  up to 10 more can wait in other people's queues meanwhile.
+- **Analysis in parallel.** Tempo, key, waveform and the sound model run on their own
+  threads, several files at once, without waiting for searches. 36 tracks took 28 seconds
+  instead of at least 12 minutes; a library of 3,000 files takes under an hour instead of
+  days. Pictures and online tags have their own thread too.
+- The Worker panel shows how many files are analysed at once, and how many searches the
+  last 24 hours used. When the daily limit stops searching, it says so.
+
+### New
+- **An MCP server** (`unz mcp`) lets an AI assistant such as Claude look through the
+  library and fix things in bulk: wrong artists, searches that need other words, sources
+  to pause. See the README for setup.
+- The track page shows **Open on YouTube** (or SoundCloud, Bandcamp, Spotify) at the top,
+  with a button that copies the link. Each source's link in "Where it's from" can be
+  selected and copied.
+
+### Fixed
+- **Titles written "Artist -- Title"** (a double dash) got the channel's name as artist,
+  so they were searched for under the wrong name. Tracks saved that way are corrected
+  and searched for again.
+- The Windows download finds its settings and library from its own folder, even when
+  it's started from somewhere else (a shortcut, or an assistant).
+
 ## 0.1.2 (2026-12-16)
 
 ### New

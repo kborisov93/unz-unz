@@ -24,6 +24,7 @@ Read them in order; each takes about five minutes.
 | 14 | [Drawing your own element: GPUI's canvas](14-drawing-with-canvas.md) | waveforms and the player |
 | 15 | [Learning from a few examples](15-learning-from-a-few-examples.md) | sound tags taught by example |
 | 16 | [When one step fails: `?`, panics and `catch_unwind`](16-when-one-step-fails.md) | the worker that stopped |
+| 17 | [Threads that share work: lanes, claims and `Drop`](17-threads-that-share-work.md) | analysis in parallel |
 
 ## Running things
 

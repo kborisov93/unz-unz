@@ -4,7 +4,7 @@ members = ["crates/unz-core", "crates/unz-app", "crates/unz-cli"]
 resolver = "3"
 
 [workspace.package]
-version = "0.1.2"
+version = "0.1.3"
 edition = "2024"
 # GPL because the Rekordbox USB export uses rbox, which is GPL-3.0 (see LICENSE)
 license = "GPL-3.0-or-later"
