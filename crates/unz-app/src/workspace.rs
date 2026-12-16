@@ -62,6 +62,8 @@ pub struct Workspace {
     previous: Page,
     /// The track page sits beside the track list instead of replacing it.
     docked: bool,
+    /// "What's new" was looked at (once the data has loaded).
+    whats_new_checked: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -115,6 +117,7 @@ impl Workspace {
             page: Page::Overview,
             previous: Page::Overview,
             docked: false,
+            whats_new_checked: false,
             _subscriptions: subscriptions,
         }
     }
@@ -274,7 +277,13 @@ impl Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.whats_new_checked && self.data.read(cx).loaded() {
+            self.whats_new_checked = true;
+            let data = self.data.clone();
+            // after this frame: a dialog can't be opened while the window is being drawn
+            cx.defer_in(window, move |_, window, cx| crate::whats_new::check(&data, window, cx));
+        }
         let data = self.data.read(cx);
         let error = data.error().cloned();
         let notice = data.notice().cloned();
@@ -355,7 +364,7 @@ impl Render for Workspace {
                                 .gap_3()
                                 .bg(cx.theme().danger.opacity(0.15))
                                 .text_color(cx.theme().danger)
-                                .child(div().flex_1().child(error))
+                                .child(div().flex_1().child(crate::text::selectable("app-error", &error)))
                                 .child(
                                     Button::new("dismiss-error")
                                         .icon(IconName::X)

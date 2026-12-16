@@ -165,7 +165,7 @@ fn rand_suffix() -> String {
 /// `yt-dlp --cookies-from-browser X --cookies FILE` with no link: yt-dlp complains
 /// that there is no link, but writes the browser's cookies to FILE on the way out.
 fn export_browser_cookies(yt_dlp: &YtDlp, browser: &str, file: &Path) -> Result<()> {
-    let output = std::process::Command::new(&yt_dlp.program)
+    let output = crate::command(&yt_dlp.program)
         .args(["--ignore-config", "--cookies-from-browser", browser, "--cookies"])
         .arg(file)
         .output()

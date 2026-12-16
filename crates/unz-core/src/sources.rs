@@ -4,7 +4,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::thread;
 use std::time::Duration;
 
@@ -152,7 +151,7 @@ impl YtDlp {
         if age.is_none_or(|age| age < UPDATE_EVERY) {
             return;
         }
-        match Command::new(&self.program)
+        match crate::command(&self.program)
             .args(["--update", "--quiet", "--no-warnings"])
             .output()
         {
@@ -171,7 +170,7 @@ impl YtDlp {
 
     /// Runs yt-dlp with `args` and parses the JSON it prints.
     fn json(&self, args: &[&str]) -> Result<Value> {
-        let out = Command::new(&self.program)
+        let out = crate::command(&self.program)
             .args(["--dump-single-json", "--skip-download", "--quiet", "--no-warnings"])
             .args(args)
             .output()

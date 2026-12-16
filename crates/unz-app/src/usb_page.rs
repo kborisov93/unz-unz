@@ -331,6 +331,15 @@ impl Render for UsbPage {
                 h_flex()
                     .gap_2()
                     .child(div().flex_1().child(Input::new(&self.target)))
+                    .child(crate::folder::choose_button(
+                        "choose-stick",
+                        cx,
+                        |this: &mut Self, path, window, cx| {
+                            this.target
+                                .update(cx, |s, cx| s.set_value(crate::folder::text(&path), window, cx));
+                            cx.notify();
+                        },
+                    ))
                     .child(
                         Button::new("drives-refresh")
                             .icon(IconName::RefreshCw)

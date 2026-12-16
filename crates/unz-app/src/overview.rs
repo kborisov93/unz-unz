@@ -151,7 +151,12 @@ impl Render for OverviewPage {
                     cx,
                 ))
                 .when_some(w.last_error.clone(), |p, e| {
-                    p.child(div().text_sm().text_color(theme.danger).child(e))
+                    p.child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.danger)
+                            .child(crate::text::selectable("worker-error", &e)),
+                    )
                 })
                 .child(
                     h_flex()
@@ -235,9 +240,31 @@ impl Render for OverviewPage {
             .when(entries.is_empty(), |p| {
                 p.child(muted("Nothing yet since the app started.", cx))
             })
-            .children(entries.into_iter().map(|e| {
+            .when(!entries.is_empty(), |p| {
+                p.child(
+                    h_flex().child(
+                        Button::new("copy-activity")
+                            .icon(IconName::Copy)
+                            .label("Copy")
+                            .tooltip("Copy the recent activity, to paste into a message")
+                            .ghost()
+                            .xsmall()
+                            .on_click(|_, _, cx| {
+                                let text = unz_core::activity::recent(usize::MAX)
+                                    .iter()
+                                    .rev() // oldest first, as a log reads
+                                    .map(|e| format!("{} {}", local_time(Some(e.at), "%Y-%m-%d %H:%M:%S"), e.message))
+                                    .collect::<Vec<_>>()
+                                    .join("\n");
+                                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                            }),
+                    ),
+                )
+            })
+            .children(entries.into_iter().enumerate().map(|(i, e)| {
                 h_flex()
                     .gap_2()
+                    .items_start()
                     .text_sm()
                     .child(
                         div()
@@ -250,9 +277,8 @@ impl Render for OverviewPage {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
                             .when(e.problem, |d| d.text_color(theme.danger))
-                            .child(e.message),
+                            .child(crate::text::selectable(("activity", i), &e.message)),
                     )
             }));
 

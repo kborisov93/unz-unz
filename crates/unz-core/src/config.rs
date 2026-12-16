@@ -406,6 +406,8 @@ pub struct UiSettings {
     pub track_view: String,
     /// The player: "mini" (a bar) or "deck" (artwork, waveform with the beat grid, details).
     pub player_view: String,
+    /// The version that ran last, to show what's new after an update.
+    pub seen_version: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -471,6 +473,7 @@ pub const EDITABLE: &[&str] = &[
     "ui.track_view",
     "ui.hidden_columns",
     "ui.player_view",
+    "ui.seen_version",
     "sound.enabled",
     "sound.write_genre",
     "updates.check",

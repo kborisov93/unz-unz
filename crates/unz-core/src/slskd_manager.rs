@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -359,7 +359,7 @@ impl SlskdManager {
             .append(true)
             .open(app_dir.join("unz-managed.log"))?;
         let exe = std::path::absolute(exe)?;
-        let child = Command::new(&exe)
+        let child = crate::command(&exe)
             .arg("--app-dir")
             .arg(&app_dir)
             .current_dir(exe.parent().unwrap())

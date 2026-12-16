@@ -1195,7 +1195,7 @@ impl Render for TrackPage {
         });
 
         let downloads = (!detail.downloads.is_empty()).then(|| {
-            panel(cx).children(detail.downloads.iter().map(|d| {
+            panel(cx).children(detail.downloads.iter().enumerate().map(|(i, d)| {
                 v_flex()
                     .gap_0p5()
                     .child(
@@ -1219,7 +1219,12 @@ impl Render for TrackPage {
                         d.progress
                     )))
                     .when_some(d.error.clone(), |col, e| {
-                        col.child(div().text_xs().text_color(theme.danger).child(e))
+                        col.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.danger)
+                                .child(crate::text::selectable(("download-error", i), &e)),
+                        )
                     })
             }))
         });

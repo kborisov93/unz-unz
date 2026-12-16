@@ -4,6 +4,24 @@ What changed in each version of unz-unz. The downloads are on the
 [Releases](https://github.com/kborisov93/unz-unz/releases) page; the Windows and Mac
 downloads update themselves.
 
+## 0.1.2 (2026-12-16)
+
+### New
+- **What's new:** after an update, the app shows what changed, once. Settings shows the
+  version you're running, with a "What's new" button for the whole list.
+- **Folder buttons:** "Choose…" opens your computer's folder dialog for the download
+  folder, the folders to look in for tracks you already have, each source's folder and
+  the USB stick. Typing or pasting a folder still works.
+- **Copy from Activity:** the lines can be selected and copied, and a Copy button copies
+  the recent activity in one go. Long lines are no longer cut off. Error messages
+  elsewhere can be selected too.
+
+### Fixed
+- **A YouTube playlist with the same video in it twice couldn't be synced** ("UNIQUE
+  constraint failed"). The repeat is now skipped.
+- Windows: syncing no longer flashes black console windows, and the Soulseek client runs
+  without one.
+
 ## 0.1.1 (2026-12-16)
 
 ### New

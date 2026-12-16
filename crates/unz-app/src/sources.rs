@@ -71,6 +71,18 @@ impl SourcesPage {
         self.url.update(cx, |s, cx| s.set_value("", window, cx));
     }
 
+    /// Saves what the source's folder field holds.
+    fn save_folder(&mut self, id: i64, cx: &mut Context<Self>) {
+        let Some(input) = self.folders.get(&id) else { return };
+        let folder = input.read(cx).value().to_string();
+        self.data.update(cx, |d, cx| {
+            d.run(cx, move |db, _| {
+                actions::set_source_folder(&db.connect()?, id, &folder)?;
+                Ok(Some("Folder saved; new downloads of this source go there.".into()))
+            })
+        });
+    }
+
     /// Makes the folder fields of sources that don't have one yet.
     fn ensure_folder_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let sources: Vec<(i64, String)> = self
@@ -178,18 +190,27 @@ impl Render for SourcesPage {
                                     Button::new(SharedString::from(format!("folder-{id}")))
                                         .label("Set")
                                         .small()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            let Some(input) = this.folders.get(&id) else { return };
-                                            let folder = input.read(cx).value().to_string();
-                                            this.data.update(cx, |d, cx| {
-                                                d.run(cx, move |db, _| {
-                                                    actions::set_source_folder(&db.connect()?, id, &folder)?;
-                                                    Ok(Some(
-                                                        "Folder saved; new downloads of this source go there.".into(),
-                                                    ))
-                                                })
-                                            });
-                                        })),
+                                        .on_click(cx.listener(move |this, _, _, cx| this.save_folder(id, cx))),
+                                )
+                                .child(
+                                    crate::folder::choose_button(
+                                        SharedString::from(format!("choose-folder-{id}")),
+                                        cx,
+                                        move |this: &mut Self, path, window, cx| {
+                                            let library = this.data.read(cx).settings().library_dir.clone();
+                                            // inside the library: as a subfolder name, which moves along with it
+                                            let text = match path.strip_prefix(&library) {
+                                                Ok(sub) if !sub.as_os_str().is_empty() => crate::folder::text(sub),
+                                                _ => crate::folder::text(&path),
+                                            };
+                                            if let Some(input) = this.folders.get(&id) {
+                                                input.update(cx, |s, cx| s.set_value(text, window, cx));
+                                            }
+                                            this.save_folder(id, cx);
+                                        },
+                                    )
+                                    .label("")
+                                    .tooltip("Choose the folder"),
                                 ),
                         )
                         .when_some(playlist, |col, name| {

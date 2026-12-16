@@ -251,13 +251,40 @@ impl Render for SettingsPage {
                  expects from everyone.",
                 cx,
             ))
-            .child(Input::new(&self.library_dir))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().child(Input::new(&self.library_dir)))
+                    .child(crate::folder::choose_button(
+                        "choose-library",
+                        cx,
+                        |this: &mut Self, path, window, cx| {
+                            this.library_dir
+                                .update(cx, |s, cx| s.set_value(crate::folder::text(&path), window, cx));
+                        },
+                    )),
+            )
             .child(hint(
                 "Also look for tracks you already have in these folders, one per line (e.g. your Rekordbox \
                  collection, /mnt/c/Users/<you>/Music):",
                 cx,
             ))
             .child(Textarea::new(&self.scan_dirs))
+            .child(
+                h_flex().child(
+                    crate::folder::choose_button("add-scan-dir", cx, |this: &mut Self, path, window, cx| {
+                        this.scan_dirs.update(cx, |s, cx| {
+                            let mut lines = s.value().trim_end().to_string();
+                            if !lines.is_empty() {
+                                lines.push('\n');
+                            }
+                            lines.push_str(&crate::folder::text(&path));
+                            s.set_value(lines, window, cx);
+                        });
+                    })
+                    .label("Add a folder…"),
+                ),
+            )
             .child(check(
                 "skip-existing",
                 "Skip tracks I already have",
@@ -482,13 +509,24 @@ impl Render for SettingsPage {
             .child({
                 // for reporting a problem: the log the app keeps (see logging.rs)
                 let log = self.data.read(cx).settings().data_dir().join("unz.log");
-                h_flex().child(
-                    Button::new("open-log")
-                        .label("Show the log file")
-                        .small()
-                        .ghost()
-                        .on_click(move |_, _, cx| cx.reveal_path(&log)),
-                )
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(hint(format!("This is unz-unz {}.", unz_core::update::VERSION), cx))
+                    .child(
+                        Button::new("whats-new")
+                            .label("What's new")
+                            .small()
+                            .ghost()
+                            .on_click(|_, window, cx| crate::whats_new::open_all(window, cx)),
+                    )
+                    .child(
+                        Button::new("open-log")
+                            .label("Show the log file")
+                            .small()
+                            .ghost()
+                            .on_click(move |_, _, cx| cx.reveal_path(&log)),
+                    )
             });
 
         // ---- Bandcamp

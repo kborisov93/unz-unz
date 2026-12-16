@@ -75,7 +75,9 @@ pub fn sync_source(conn: &mut Connection, source_id: i64, fetcher: &dyn Fetcher)
     };
     let mut seen = HashSet::new();
     for (position, st) in fetched.items.iter().enumerate() {
-        seen.insert(st.external_id.clone());
+        if !seen.insert(st.external_id.clone()) {
+            continue; // listed twice (a playlist can hold the same video twice): the first place counts
+        }
         let meta = serde_json::to_string(&st.meta)?;
         if let Some(item) = existing.get(&st.external_id) {
             tx.execute(
@@ -271,6 +273,28 @@ mod tests {
             resolved: true,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_list_with_the_same_item_twice_syncs() {
+        let mut conn = Database::memory().unwrap();
+        let src = rows::source(&conn, "Twice");
+        let fetcher = FakeFetcher::new(vec![
+            st("y1", "Tomo Rell - Coldwater", "Uploader", 300.0),
+            st("y2", "Kesta - Lowfield", "Uploader", 320.0),
+            st("y1", "Tomo Rell - Coldwater", "Uploader", 300.0),
+        ]);
+        let r = sync_source(&mut conn, src, &fetcher).unwrap();
+        assert_eq!((r.new_items, r.new_tracks), (2, 2));
+        let position: i64 = conn
+            .query_row("SELECT position FROM source_items WHERE external_id = 'y1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(position, 0, "the first place counts");
+        // and again, with both already known
+        let r = sync_source(&mut conn, src, &fetcher).unwrap();
+        assert_eq!((r.new_items, r.removed), (0, 0));
     }
 
     #[test]
