@@ -18,6 +18,7 @@ fn kind_label(kind: SourceKind) -> &'static str {
         SourceKind::Youtube => "YouTube",
         SourceKind::Soundcloud => "SoundCloud",
         SourceKind::BandcampWishlist => "Bandcamp wishlist",
+        SourceKind::Spotify => "Spotify",
     }
 }
 
@@ -34,8 +35,9 @@ pub struct SourcesPage {
 impl SourcesPage {
     pub fn new(data: Entity<AppData>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let url = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("YouTube playlist, SoundCloud likes or set, or bandcamp.com/<you>/wishlist")
+            InputState::new(window, cx).placeholder(
+                "YouTube playlist, SoundCloud likes or set, bandcamp.com/<you>/wishlist, or Spotify playlist",
+            )
         });
         let subscriptions = vec![
             cx.subscribe_in(&url, window, |this, _, event, window, cx| {

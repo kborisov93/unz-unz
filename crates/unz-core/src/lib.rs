@@ -25,6 +25,7 @@ pub mod slskd;
 pub mod slskd_manager;
 pub mod sound;
 pub mod sources;
+pub mod spotify;
 pub mod store;
 pub mod sync;
 pub mod tagging;

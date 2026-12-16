@@ -1571,6 +1571,7 @@ fn site_name(kind: unz_core::models::SourceKind) -> &'static str {
         unz_core::models::SourceKind::Youtube => "YouTube",
         unz_core::models::SourceKind::Soundcloud => "SoundCloud",
         unz_core::models::SourceKind::BandcampWishlist => "Bandcamp",
+        unz_core::models::SourceKind::Spotify => "Spotify",
     }
 }
 

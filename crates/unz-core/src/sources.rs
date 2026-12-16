@@ -1,5 +1,6 @@
 //! Reading online lists: YouTube playlists and SoundCloud likes and sets, through
 //! the yt-dlp program. Nothing is downloaded; yt-dlp only describes the lists.
+//! Bandcamp wishlists and Spotify playlists have their own modules.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -60,7 +61,9 @@ pub fn detect_kind(url: &str) -> Result<SourceKind> {
         "youtube.com" | "music.youtube.com" | "youtu.be" => Ok(SourceKind::Youtube),
         "soundcloud.com" | "on.soundcloud.com" => Ok(SourceKind::Soundcloud),
         h if h == "bandcamp.com" || h.ends_with(".bandcamp.com") => Ok(SourceKind::BandcampWishlist),
-        _ => bail!("don't know how to read {url} (supported: YouTube, SoundCloud, Bandcamp)"),
+        "open.spotify.com" | "play.spotify.com" | "spotify.link" => Ok(SourceKind::Spotify),
+        _ if url.starts_with("spotify:") => Ok(SourceKind::Spotify),
+        _ => bail!("don't know how to read {url} (supported: YouTube, SoundCloud, Bandcamp, Spotify)"),
     }
 }
 
@@ -73,6 +76,7 @@ pub fn fetcher_for(kind: SourceKind, yt_dlp: &YtDlp, bandcamp: &BandcampSettings
             let http = crate::bandcamp::UreqHttp::new(bandcamp, Some(yt_dlp))?;
             Ok(Box::new(crate::bandcamp::BandcampFetcher::new(Box::new(http))))
         }
+        SourceKind::Spotify => Ok(Box::new(crate::spotify::SpotifyFetcher::default())),
     }
 }
 

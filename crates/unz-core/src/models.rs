@@ -46,6 +46,8 @@ text_enum! {
         /// Likes or a set.
         Soundcloud = "soundcloud",
         BandcampWishlist = "bandcamp_wishlist",
+        /// A public playlist or album (the first 100 tracks; see `spotify`).
+        Spotify = "spotify",
     }
 }
 
