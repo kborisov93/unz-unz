@@ -9,7 +9,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::config::BandcampSettings;
 use crate::db::{format_time, now};
 use crate::models::TrackStatus;
-use crate::normalize::{Kind, parse};
+use crate::normalize::{Kind, fold, parse};
 use crate::sources::{Fetcher, YtDlp, fetcher_for};
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -179,6 +179,69 @@ pub fn sync_source(conn: &mut Connection, source_id: i64, fetcher: &dyn Fetcher)
     Ok(res)
 }
 
+/// Reads the saved titles again, for tracks whose artist is just the channel's
+/// name: what an upload got when the title parser couldn't find the artist in its
+/// title (e.g. "Artist -- Title" before the parser knew double dashes). If the
+/// parser now finds one, the track is corrected and searched for again. Only
+/// tracks that aren't downloaded yet: a file in the library keeps its name.
+///
+/// Cheap and idempotent (a corrected artist no longer matches the channel), so
+/// it runs before every sync. Returns the corrected tracks' new names.
+pub fn reparse_channel_artists(conn: &mut Connection) -> Result<Vec<String>> {
+    /// A track and the first upload it came from: id, artist, key, length, raw title, metadata.
+    type Row = (i64, String, String, Option<f64>, String, Option<String>);
+    let rows: Vec<Row> = conn
+        .prepare(
+            "SELECT t.id, t.artist, t.key, t.duration_s, i.raw_title, i.meta
+             FROM tracks t
+             JOIN source_items i ON i.id = (SELECT min(id) FROM source_items WHERE track_id = t.id)
+             WHERE t.status IN ('new', 'not_found', 'needs_review', 'failed')
+               AND t.local_path IS NULL AND t.kind = 'track' AND i.raw_title IS NOT NULL",
+        )?
+        .query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let tx = conn.transaction()?;
+    let now = format_time(now());
+    let mut fixed = Vec::new();
+    for (id, artist, key, duration_s, raw_title, meta) in rows {
+        let meta: serde_json::Value = meta.and_then(|m| serde_json::from_str(&m).ok()).unwrap_or_default();
+        let Some(channel) = ["channel", "uploader"].iter().find_map(|k| meta[*k].as_str()) else {
+            continue;
+        };
+        if fold(&artist) != fold(channel) {
+            continue;
+        }
+        let p = parse(&raw_title, Some(channel), None, duration_s);
+        let new_key = p.key();
+        if p.kind != Kind::Track || new_key == key || fold(&p.artist) == fold(channel) {
+            continue;
+        }
+        let taken: bool = tx
+            .query_row("SELECT 1 FROM tracks WHERE key = ?1", [&new_key], |_| Ok(true))
+            .optional()?
+            .unwrap_or(false);
+        if taken {
+            continue; // another source already has it: left as it is
+        }
+        tx.execute(
+            "UPDATE tracks SET artist = ?1, title = ?2, mix = ?3, key = ?4, status = 'new', error = NULL,
+                               attempts = 0, next_attempt_at = NULL, updated_at = ?5
+             WHERE id = ?6",
+            params![p.artist, p.title, p.mix, new_key, now, id],
+        )?;
+        // what was found for the wrong name doesn't count
+        tx.execute("DELETE FROM candidates WHERE track_id = ?1 AND failed = 0", [id])?;
+        fixed.push(match &p.mix {
+            Some(mix) => format!("{} - {} ({mix})", p.artist, p.title),
+            None => format!("{} - {}", p.artist, p.title),
+        });
+    }
+    tx.commit()?;
+    Ok(fixed)
+}
+
 /// How syncing one source went.
 #[derive(Debug, Clone)]
 pub struct SourceOutcome {
@@ -195,6 +258,17 @@ pub fn sync_all(
     yt_dlp: &YtDlp,
     bandcamp: &BandcampSettings,
 ) -> Result<Vec<SourceOutcome>> {
+    match reparse_channel_artists(conn) {
+        Ok(fixed) if !fixed.is_empty() => {
+            log::info!(
+                "found the artist in the title of {} tracks: {}",
+                fixed.len(),
+                fixed.join("; ")
+            )
+        }
+        Ok(_) => {}
+        Err(e) => log::warn!("reading saved titles again: {e:#}"),
+    }
     let sources: Vec<(i64, String, String)> = conn
         .prepare("SELECT id, kind, coalesce(nullif(name, ''), url) FROM sources WHERE (?1 IS NULL AND enabled = 1) OR id = ?1 ORDER BY id")?
         .query_map([only], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
@@ -273,6 +347,60 @@ mod tests {
             resolved: true,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_channel_name_taken_for_the_artist_is_corrected() {
+        let mut conn = Database::memory().unwrap();
+        let src = rows::source(&conn, "Acid");
+        // as an older parser saved it: the channel as artist, the whole title as title
+        let wrong = rows::track(&conn, "acid uploads", "Tomo Rell -- Coldwater Call", None, Some(300.0));
+        conn.execute("UPDATE tracks SET status = 'not_found' WHERE id = ?1", [wrong])
+            .unwrap();
+        // a downloaded one stays as it is
+        let kept = rows::track(&conn, "acid uploads", "Fen Moss -- Lowfield", None, Some(300.0));
+        conn.execute(
+            "UPDATE tracks SET status = 'imported', local_path = '/x.flac' WHERE id = ?1",
+            [kept],
+        )
+        .unwrap();
+        // the channel really is the artist here: nothing to correct
+        let own = rows::track(&conn, "acid uploads", "Night Bus", None, Some(300.0));
+        for (n, (track, title)) in [
+            (wrong, "Tomo Rell -- Coldwater Call"),
+            (kept, "Fen Moss -- Lowfield"),
+            (own, "Night Bus"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            conn.execute(
+                "INSERT INTO source_items (source_id, track_id, external_id, raw_title, meta, added_at)
+                 VALUES (?1, ?2, ?3, ?4, '{\"channel\": \"acid uploads\"}', '2026-01-01 00:00:00')",
+                params![src, track, format!("e{n}"), title],
+            )
+            .unwrap();
+        }
+
+        assert_eq!(
+            reparse_channel_artists(&mut conn).unwrap(),
+            ["Tomo Rell - Coldwater Call"]
+        );
+        let (artist, title, status): (String, String, String) = conn
+            .query_row("SELECT artist, title, status FROM tracks WHERE id = ?1", [wrong], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap();
+        assert_eq!(
+            (artist.as_str(), title.as_str(), status.as_str()),
+            ("Tomo Rell", "Coldwater Call", "new")
+        );
+        let kept_artist: String = conn
+            .query_row("SELECT artist FROM tracks WHERE id = ?1", [kept], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kept_artist, "acid uploads");
+        // nothing left to do the second time
+        assert!(reparse_channel_artists(&mut conn).unwrap().is_empty());
     }
 
     #[test]

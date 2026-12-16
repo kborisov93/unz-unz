@@ -55,7 +55,8 @@ re!(CATALOG_LOOSE_RE, r"^[A-Za-z]+[._-]?\d{2,}(?:[._-]\d+)?$");
 // Vinyl side positions and track numbers: "A1", "B2.", "#02"
 re!(POSITION_RE, r"^(?:[A-Da-d][1-9]|#?\d{1,2})\.?$");
 re!(POSITION_PREFIX_RE, r"^(?:[A-Da-d][1-9]|#\d{1,2})\.\s+");
-re!(SEPARATOR_RE, r"\s+[-–—]\s+|\s*//\s*|\s+\|\s+|\s+[–—]|[–—]\s+");
+// " - ", " -- " (some channels write the dash twice), en and em dashes, " // ", " | "
+re!(SEPARATOR_RE, r"\s+(?:-{1,3}|[–—])\s+|\s*//\s*|\s+\|\s+|\s+[–—]|[–—]\s+");
 re!(
     QUOTED_TITLE_RE,
     r#"(?i)^(?P<artist>[^'‘’"“”]+?)\s+['‘"“](?P<title>[^'‘’"“”]+)['’"”]\s*(?P<rest>(?:EP|LP|single|album)?)\s*$"#
@@ -338,6 +339,23 @@ mod tests {
     );
 
     const CASES: &[Case] = &[
+        // a double dash between artist and title: the channel isn't the artist
+        (
+            "Tomo Rell -- Coldwater Call",
+            "acid uploads",
+            None,
+            "Tomo Rell",
+            "Coldwater Call",
+            None,
+        ),
+        (
+            "Fen Moss & Orrin Vale -- The Lowfield (Kesta Remix)",
+            "acid uploads",
+            None,
+            "Fen Moss & Orrin Vale",
+            "The Lowfield",
+            Some("Kesta Remix"),
+        ),
         (
             "Premiere: Kesta — Lowfield [FRST013]",
             "Frostline Records",
