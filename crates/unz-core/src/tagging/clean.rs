@@ -267,11 +267,11 @@ pub fn apply(conn: &Connection, settings: &Settings, p: &Proposal) -> Result<Pat
     let mut path = p.path.clone();
     if let Some(name) = &p.new_name {
         let target = library::unique_path(&p.path.with_file_name(name))?;
-        let old_canonical = std::fs::canonicalize(&p.path)?;
+        let old_canonical = dunce::canonicalize(&p.path)?;
         let old_spectrogram = quality::spectrogram_path(&settings.data_dir(), &old_canonical);
         std::fs::rename(&p.path, &target)
             .with_context(|| format!("renaming {} to {}", p.path.display(), target.display()))?;
-        let new_canonical = std::fs::canonicalize(&target)?;
+        let new_canonical = dunce::canonicalize(&target)?;
         moved(conn, &p.path, &old_canonical, &target, &new_canonical)?;
         if old_spectrogram.exists() {
             let _ = std::fs::rename(
@@ -383,7 +383,7 @@ mod tests {
         assert_eq!(PathBuf::from(local), new);
         let indexed: i64 = conn.query_row(
             "SELECT COUNT(*) FROM library_files WHERE path = ?1",
-            [std::fs::canonicalize(&new)?.to_string_lossy()],
+            [dunce::canonicalize(&new)?.to_string_lossy()],
             |r| r.get(0),
         )?;
         assert_eq!(indexed, 1);

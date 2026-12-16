@@ -61,7 +61,7 @@ pub struct FileAnalysis {
 pub fn file_analysis(conn: &Connection, path: &str) -> Result<Option<FileAnalysis>> {
     use rusqlite::OptionalExtension as _;
     // stored under the canonical path, like the library index
-    let canonical = std::fs::canonicalize(path).map(|p| p.to_string_lossy().into_owned());
+    let canonical = dunce::canonicalize(path).map(|p| p.to_string_lossy().into_owned());
     let path = canonical.as_deref().unwrap_or(path);
     Ok(conn
         .query_row("SELECT * FROM file_analysis WHERE path = ?1", [path], |r| {
@@ -188,7 +188,7 @@ pub fn tracks(conn: &Connection) -> Result<Vec<TrackRow>> {
     )?;
     // local_path may be relative to the working folder; file_analysis has absolute paths
     let cwd = std::env::current_dir()
-        .and_then(std::fs::canonicalize)
+        .and_then(dunce::canonicalize)
         .map(|d| format!("{}{}", d.display(), std::path::MAIN_SEPARATOR))
         .unwrap_or_default();
     let rows = stmt.query_map([cwd], |row| {

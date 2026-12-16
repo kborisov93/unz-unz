@@ -66,7 +66,7 @@ pub struct TagInfo {
 }
 
 fn canonical(path: &str) -> String {
-    std::fs::canonicalize(path)
+    dunce::canonicalize(path)
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|_| path.to_string())
 }

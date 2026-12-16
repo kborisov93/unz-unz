@@ -72,7 +72,7 @@ pub fn analyze(audio: &Mono, settings: &AnalysisSettings) -> Analysis {
 
 /// Stores the analysis of a library file, keeping its spectrum check.
 pub fn store(conn: &Connection, path: &Path, a: &Analysis) -> Result<()> {
-    let path = std::fs::canonicalize(path)?;
+    let path = dunce::canonicalize(path)?;
     let meta = std::fs::metadata(&path)?;
     conn.execute(
         "INSERT INTO file_analysis (path, size, mtime, version, analyzed_at, error, duration_s, bpm, grid_offset_s,
@@ -104,9 +104,15 @@ pub fn store(conn: &Connection, path: &Path, a: &Analysis) -> Result<()> {
     Ok(())
 }
 
+/// Marks a file the analysis failed on (or crashed on), so it isn't tried again
+/// until it changes.
+pub fn mark_failed(conn: &Connection, path: &Path, error: &str) -> Result<()> {
+    store_error(conn, path, error)
+}
+
 /// Records that a file couldn't be read, so it isn't tried again until it changes.
 fn store_error(conn: &Connection, path: &Path, error: &str) -> Result<()> {
-    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let path = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let meta = std::fs::metadata(&path);
     conn.execute(
         "INSERT INTO file_analysis (path, size, mtime, version, analyzed_at, quality, quality_note, error)

@@ -131,7 +131,7 @@ fn store(conn: &Connection, path: &str, heard: &model::Heard) -> Result<()> {
 
 /// Reads what was heard in a file.
 pub fn stored(conn: &Connection, path: &str) -> Result<Option<Sound>> {
-    let canonical = std::fs::canonicalize(path).map(|p| p.to_string_lossy().into_owned());
+    let canonical = dunce::canonicalize(path).map(|p| p.to_string_lossy().into_owned());
     let path = canonical.as_deref().unwrap_or(path);
     let row: Option<(Option<String>, Option<f64>)> = conn
         .query_row(
@@ -155,6 +155,15 @@ pub fn parse(styles: Option<&str>, voice: Option<f64>) -> Sound {
         styles,
         voice: voice.map(|v| v as f32),
     }
+}
+
+/// Marks a file the model couldn't hear (or crashed on), so it isn't tried again.
+pub fn mark_unheard(conn: &Connection, path: &Path) -> Result<()> {
+    conn.execute(
+        "UPDATE file_analysis SET sound_version = ?1, styles = NULL, voice = NULL, embedding = NULL WHERE path = ?2",
+        params![VERSION, path.to_string_lossy()],
+    )?;
+    Ok(())
 }
 
 /// Hears one file and keeps the result; then the old genre seeds the user's

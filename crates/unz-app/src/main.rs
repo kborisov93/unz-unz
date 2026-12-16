@@ -42,7 +42,12 @@ fn main() -> Result<()> {
     // broken config.toml is reported in the terminal instead of a blank window
     let settings = Settings::load()?;
     let db = Database::open(&settings.db_path)?;
-    log::info!("database: {}", db.path().display());
+    logging::to_file(&settings.data_dir().join("unz.log"));
+    log::info!(
+        "unz-unz {} started; database: {}",
+        env!("CARGO_PKG_VERSION"),
+        db.path().display()
+    );
 
     gpui_kit::application().with_assets(assets::AppAssets).run(move |cx| {
         gpui_kit::init(cx);

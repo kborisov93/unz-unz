@@ -478,7 +478,18 @@ impl Render for SettingsPage {
                 form.check_updates,
                 |f, v| f.check_updates = v,
                 cx,
-            ));
+            ))
+            .child({
+                // for reporting a problem: the log the app keeps (see logging.rs)
+                let log = self.data.read(cx).settings().data_dir().join("unz.log");
+                h_flex().child(
+                    Button::new("open-log")
+                        .label("Show the log file")
+                        .small()
+                        .ghost()
+                        .on_click(move |_, _, cx| cx.reveal_path(&log)),
+                )
+            });
 
         // ---- Bandcamp
         let bandcamp = panel("Bandcamp", cx)

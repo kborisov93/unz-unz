@@ -389,10 +389,7 @@ pub fn write(path: &Path, changes: &Changes, overwrite: bool) -> Result<Written>
 
 /// Is this file one we may write to (inside the download folder)?
 pub fn writable(settings: &Settings, path: &Path) -> bool {
-    let (Ok(file), Ok(library)) = (
-        std::fs::canonicalize(path),
-        std::fs::canonicalize(&settings.library_dir),
-    ) else {
+    let (Ok(file), Ok(library)) = (dunce::canonicalize(path), dunce::canonicalize(&settings.library_dir)) else {
         return false;
     };
     file.starts_with(library)
@@ -402,7 +399,7 @@ pub fn writable(settings: &Settings, path: &Path) -> bool {
 /// and the analysis table, so neither thinks it's a different file.
 pub fn refresh(conn: &Connection, path: &Path) -> Result<()> {
     library_index::add_file(conn, path)?;
-    let canonical = std::fs::canonicalize(path)?;
+    let canonical = dunce::canonicalize(path)?;
     let meta = std::fs::metadata(&canonical)?;
     conn.execute(
         "UPDATE file_analysis SET size = ?1, mtime = ?2 WHERE path = ?3",
@@ -514,9 +511,9 @@ pub fn write_analysis(conn: &Connection, settings: &Settings, path: &Path, a: &A
 /// The track whose file this is (tracks keep paths relative to the working folder).
 pub fn track_for_path(conn: &Connection, path: &Path) -> Result<Option<i64>> {
     use rusqlite::OptionalExtension as _;
-    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let canonical = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let mut cwd = std::env::current_dir()
-        .and_then(std::fs::canonicalize)
+        .and_then(dunce::canonicalize)
         .map(|d| d.to_string_lossy().into_owned())
         .unwrap_or_default();
     cwd.push(std::path::MAIN_SEPARATOR);

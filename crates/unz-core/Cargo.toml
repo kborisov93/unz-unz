@@ -32,6 +32,7 @@ unicode-normalization = "0.1.26"
 ureq = { version = "3.6.0", features = ["json"] }
 uuid = { version = "1.29.3", features = ["v4"] }
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+dunce = "1"
 
 [dev-dependencies]
 tempfile = "3.27.0"

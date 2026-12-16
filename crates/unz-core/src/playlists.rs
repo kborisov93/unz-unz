@@ -44,7 +44,7 @@ fn relative_path(path: &Path, base: &Path) -> PathBuf {
 
 /// Like Python's `Path.resolve()`: absolute, symlinks resolved as far as the path exists.
 fn resolve(path: &Path) -> PathBuf {
-    if let Ok(p) = fs::canonicalize(path) {
+    if let Ok(p) = dunce::canonicalize(path) {
         return p;
     }
     match (path.parent(), path.file_name()) {

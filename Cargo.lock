@@ -8805,6 +8805,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "dotenvy",
+ "dunce",
  "image",
  "lofty",
  "log",

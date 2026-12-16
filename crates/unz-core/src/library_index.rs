@@ -284,13 +284,13 @@ fn upsert(conn: &Connection, path: &Path, meta: &fs::Metadata) -> Result<()> {
 
 /// Indexes one file right away (after an import).
 pub fn add_file(conn: &Connection, path: &Path) -> Result<()> {
-    let path = fs::canonicalize(path)?;
+    let path = dunce::canonicalize(path)?;
     upsert(conn, &path, &fs::metadata(&path)?)
 }
 
 /// Forgets a file that is about to be deleted: its index entry and analysis.
 pub fn forget_file(conn: &Connection, path: &Path) -> Result<()> {
-    let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let path = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let path = path.to_string_lossy();
     conn.execute("DELETE FROM library_files WHERE path = ?1", [&path])?;
     conn.execute("DELETE FROM file_analysis WHERE path = ?1", [&path])?;
@@ -318,7 +318,7 @@ pub fn scan(conn: &mut Connection, dirs: &[PathBuf]) -> Result<ScanResult> {
     let mut roots: Vec<PathBuf> = Vec::new();
     for dir in dirs {
         let expanded = crate::library::expand_home(&dir.to_string_lossy());
-        match fs::canonicalize(&expanded) {
+        match dunce::canonicalize(&expanded) {
             Ok(root) if root.is_dir() => {
                 if !roots.iter().any(|r| root.starts_with(r)) {
                     roots.push(root);

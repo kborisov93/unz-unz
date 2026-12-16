@@ -140,9 +140,12 @@ fn run(
     let mut tick_s = base.worker.tick_s;
 
     while !control.stopped() {
-        let result = (|| -> Result<()> {
+        // Each step stands alone: an error or even a crash in one is logged and
+        // shown in the window, and the others still run. (Before, one failing
+        // step ended the round, and a crash ended the worker for good.)
+        let mut errors: Vec<String> = Vec::new();
+        let setup = step("reading the settings", &mut errors, || -> Result<Settings> {
             let settings = base.with_overrides(&db.connect()?)?; // changes in the app apply right away
-            tick_s = settings.worker.tick_s;
             let key = (settings.slskd.url.clone(), settings.slskd.api_key.clone());
             if pipeline.is_none() || key != slskd_key {
                 let client = SlskdClient::new(&key.0, &key.1);
@@ -156,124 +159,182 @@ fn run(
                     log::info!("{recovered} interrupted searches queued again");
                 }
             }
-            let pipe = pipeline.as_mut().unwrap();
+            Ok(settings)
+        });
+        if let (Some(settings), Some(pipe)) = (setup, pipeline.as_mut()) {
+            tick_s = settings.worker.tick_s;
             pipe.settings = settings.clone();
             {
                 let mut s = state.lock().unwrap();
                 s.downloads_paused = settings.worker.downloads_paused;
                 s.sync_paused = settings.worker.sync_paused;
             }
-
             let due = |last: Option<Instant>, minutes: u32| {
                 last.is_none_or(|t| t.elapsed().as_secs() >= u64::from(minutes) * 60)
             };
+
             if control.scan_requested.swap(false, Ordering::Relaxed) || due(last_scan, settings.library.rescan_min) {
                 last_scan = Some(Instant::now());
-                let mut dirs: Vec<PathBuf> = vec![settings.library_dir.clone()];
-                dirs.extend(settings.library.scan_dirs.iter().cloned());
-                let res = library_index::scan(pipe.conn_mut(), &dirs)?;
-                let mut s = state.lock().unwrap();
-                s.last_scan = Some(now());
-                s.library_files = Some(res.files);
-                if res.added + res.updated + res.removed > 0 {
-                    log::info!(
-                        "library scan: {} files ({} new, {} changed, {} gone)",
-                        res.files,
-                        res.added,
-                        res.updated,
-                        res.removed
-                    );
-                }
-                for dir in &res.missing_dirs {
-                    log::warn!("library scan: folder not found: {dir}");
-                }
+                step("scanning the library", &mut errors, || {
+                    let mut dirs: Vec<PathBuf> = vec![settings.library_dir.clone()];
+                    dirs.extend(settings.library.scan_dirs.iter().cloned());
+                    let res = library_index::scan(pipe.conn_mut(), &dirs)?;
+                    let mut s = state.lock().unwrap();
+                    s.last_scan = Some(now());
+                    s.library_files = Some(res.files);
+                    if res.added + res.updated + res.removed > 0 {
+                        log::info!(
+                            "library scan: {} files ({} new, {} changed, {} gone)",
+                            res.files,
+                            res.added,
+                            res.updated,
+                            res.removed
+                        );
+                    }
+                    for dir in &res.missing_dirs {
+                        log::warn!("library scan: folder not found: {dir}");
+                    }
+                    Ok(())
+                });
             }
 
             let sync_due = !settings.worker.sync_paused && due(last_sync, settings.worker.sync_interval_min);
             if control.sync_requested.swap(false, Ordering::Relaxed) || sync_due {
                 last_sync = Some(Instant::now());
-                let yt_dlp = YtDlp::ensure()?;
-                for outcome in sync_all(pipe.conn_mut(), None, &yt_dlp, &settings.bandcamp)? {
-                    match outcome.result {
-                        Err(e) => log::warn!("sync {} failed: {e}", outcome.label),
-                        Ok(r) if r.new_items > 0 => {
-                            log::info!("sync {}: {} new items", outcome.label, r.new_items)
+                step("syncing the sources", &mut errors, || {
+                    let yt_dlp = YtDlp::ensure()?;
+                    for outcome in sync_all(pipe.conn_mut(), None, &yt_dlp, &settings.bandcamp)? {
+                        match outcome.result {
+                            Err(e) => log::warn!("sync {} failed: {e}", outcome.label),
+                            Ok(r) if r.new_items > 0 => {
+                                log::info!("sync {}: {} new items", outcome.label, r.new_items)
+                            }
+                            Ok(_) => {}
                         }
-                        Ok(_) => {}
                     }
-                }
-                state.lock().unwrap().last_sync = Some(now());
-                pipe.playlists_dirty = true;
+                    state.lock().unwrap().last_sync = Some(now());
+                    pipe.playlists_dirty = true;
+                    Ok(())
+                });
             }
 
             let slskd_ready = manager.as_ref().is_none_or(|m| m.ready());
-            if !slskd_ready {
-                pipe.mark_in_library(None)?;
-            } else if !settings.worker.downloads_paused {
-                pipe.tick()?;
-            } else {
-                pipe.poll_downloads()?; // paused: no new searches or downloads, but finish the running ones
-            }
-            if pipe.playlists_dirty {
-                pipe.write_playlists()?;
-            }
-            // one library file per tick: the spectrum check and the analysis
-            if (settings.quality.check_downloads || settings.analysis.enabled)
-                && let Some(path) = analysis::next_unprocessed(pipe.conn(), &settings)?
-            {
-                let done = analysis::process(pipe.conn(), &path, &settings)?;
-                if let Some(a) = &done.analysis
-                    && let Err(e) = tagging::write_analysis(pipe.conn(), &settings, &path, a)
-                {
-                    log::warn!("could not tag {}: {e:#}", path.display());
+            step("downloads", &mut errors, || {
+                if !slskd_ready {
+                    pipe.mark_in_library(None)?;
+                } else if !settings.worker.downloads_paused {
+                    pipe.tick()?;
+                } else {
+                    pipe.poll_downloads()?; // paused: no new searches or downloads, but finish the running ones
                 }
-                if let Some(report) = &done.quality {
-                    if report.verdict != quality::Verdict::Ok {
-                        log::info!("{}: {}", path.display(), report.note);
+                Ok(())
+            });
+            if pipe.playlists_dirty {
+                step("writing the playlists", &mut errors, || pipe.write_playlists());
+            }
+
+            // one library file per tick: the spectrum check and the analysis
+            let next = if settings.quality.check_downloads || settings.analysis.enabled {
+                step("analysis", &mut errors, || {
+                    analysis::next_unprocessed(pipe.conn(), &settings)
+                })
+                .flatten()
+            } else {
+                None
+            };
+            if let Some(path) = next {
+                let done = step("analysis", &mut errors, || {
+                    let done = analysis::process(pipe.conn(), &path, &settings)?;
+                    if let Some(a) = &done.analysis
+                        && let Err(e) = tagging::write_analysis(pipe.conn(), &settings, &path, a)
+                    {
+                        log::warn!("could not tag {}: {e:#}", path.display());
                     }
-                    crate::pipeline::grade_file(pipe.conn(), &settings, &path, report)?;
+                    if let Some(report) = &done.quality {
+                        if report.verdict != quality::Verdict::Ok {
+                            log::info!("{}: {}", path.display(), report.note);
+                        }
+                        crate::pipeline::grade_file(pipe.conn(), &settings, &path, report)?;
+                    }
+                    Ok(())
+                });
+                if done.is_none() {
+                    // don't stumble over the same file every few seconds
+                    let _ = analysis::mark_failed(pipe.conn(), &path, errors.last().map_or("failed", |e| e));
                 }
             }
             // one file a tick for the sound model, once the analysis is through
             else if settings.sound.enabled
-                && let Some(path) = crate::sound::next_unheard(pipe.conn())?
-                && let Err(e) = crate::sound::process(pipe.conn(), &settings, &path)
+                && let Some(path) = step("the sound model", &mut errors, || {
+                    crate::sound::next_unheard(pipe.conn())
+                })
+                .flatten()
             {
-                log::warn!("sound model on {}: {e:#}", path.display());
+                let heard = step("the sound model", &mut errors, || {
+                    crate::sound::process(pipe.conn(), &settings, &path)
+                });
+                if heard.is_none() {
+                    let _ = crate::sound::mark_unheard(pipe.conn(), &path);
+                }
             }
             // one track picture per tick
-            if let Some(track_id) = crate::artwork::next_without_art(pipe.conn())?
-                && let Err(e) = crate::artwork::fill(pipe.conn(), &settings, &web, track_id)
+            if let Some(track_id) = step("pictures", &mut errors, || {
+                crate::artwork::next_without_art(pipe.conn())
+            })
+            .flatten()
+                && let Some(Err(e)) = step("pictures", &mut errors, || {
+                    Ok(crate::artwork::fill(pipe.conn(), &settings, &web, track_id))
+                })
             {
                 log::info!("picture for track {track_id}: {e:#}");
             }
             // one online lookup per tick (MusicBrainz allows one request a second)
             if settings.tagging.online
-                && let Some(track_id) = online::next_untagged(pipe.conn())?
+                && let Some(track_id) = step("tags", &mut errors, || online::next_untagged(pipe.conn())).flatten()
             {
-                let outcome = online::tag_track(pipe.conn(), &settings, &web, track_id, false)?;
-                for e in &outcome.errors {
-                    log::info!("tagging track {track_id}: {e}");
-                }
+                step("tags", &mut errors, || {
+                    let outcome = online::tag_track(pipe.conn(), &settings, &web, track_id, false)?;
+                    for e in &outcome.errors {
+                        log::info!("tagging track {track_id}: {e}");
+                    }
+                    Ok(())
+                });
             }
-            Ok(())
-        })();
+        }
 
         {
             let mut s = state.lock().unwrap();
             s.last_tick = Some(now());
-            match result {
-                Ok(()) => s.last_error = None,
-                Err(e) => {
-                    let message = format!("{e:#}");
-                    log::warn!("worker: {message}");
-                    s.last_error = Some(message);
-                }
-            }
+            s.last_error = (!errors.is_empty()).then(|| errors.join("; "));
         }
         control.sleep(Duration::from_secs_f64(tick_s.max(0.5)));
     }
     state.lock().unwrap().running = false;
+}
+
+/// Runs one step of the worker's round. An error, or a crash (a panic) anywhere
+/// inside, is logged and added to `errors` for the window; the round goes on.
+fn step<T>(name: &str, errors: &mut Vec<String>, f: impl FnOnce() -> Result<T>) -> Option<T> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(Ok(value)) => Some(value),
+        Ok(Err(e)) => {
+            let message = format!("{name}: {e:#}");
+            log::warn!("worker: {message}");
+            errors.push(message);
+            None
+        }
+        Err(panic) => {
+            let what = panic
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| panic.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "unknown".into());
+            let message = format!("{name} crashed: {what}");
+            log::error!("worker: {message}");
+            errors.push(message);
+            None
+        }
+    }
 }
 
 #[cfg(test)]

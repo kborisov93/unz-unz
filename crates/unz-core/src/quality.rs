@@ -320,7 +320,7 @@ pub fn check_file(path: &Path) -> Result<(Report, Mono)> {
 /// Where the spectrogram picture of `path` is kept.
 pub fn spectrogram_path(data_dir: &Path, path: &Path) -> PathBuf {
     // FNV-1a: a small, stable hash of the file's full path
-    let full = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let full = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let hash = full
         .to_string_lossy()
         .bytes()
@@ -397,7 +397,7 @@ pub fn save_spectrogram(audio: &Mono, out: &Path) -> Result<()> {
 /// kept, unless the file changed since.
 pub fn store(conn: &Connection, path: &Path, report: &Report) -> Result<()> {
     // the same spelling as the library index (`library_files.path`)
-    let path = &std::fs::canonicalize(path)?;
+    let path = &dunce::canonicalize(path)?;
     let meta = std::fs::metadata(path)?;
     conn.execute(
         "INSERT INTO file_analysis (path, size, mtime, version, analyzed_at, duration_s, cutoff_hz, quality,
@@ -435,7 +435,7 @@ pub fn check_and_store(conn: &Connection, path: &Path, data_dir: &Path) -> Resul
             Ok(Some(report))
         }
         Err(e) => {
-            let path = &std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+            let path = &dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
             let meta = std::fs::metadata(path);
             conn.execute(
                 "INSERT INTO file_analysis (path, size, mtime, version, analyzed_at, quality, quality_note, error)
@@ -459,7 +459,7 @@ pub fn check_and_store(conn: &Connection, path: &Path, data_dir: &Path) -> Resul
 /// The stored verdict and note for a file, if it was checked.
 pub fn stored(conn: &Connection, path: &str) -> Result<Option<(Verdict, String, f64)>> {
     use rusqlite::OptionalExtension as _;
-    let canonical = std::fs::canonicalize(path).map(|p| p.to_string_lossy().into_owned());
+    let canonical = dunce::canonicalize(path).map(|p| p.to_string_lossy().into_owned());
     let path = canonical.as_deref().unwrap_or(path);
     let row: Option<(Option<String>, Option<String>, Option<f64>)> = conn
         .query_row(
@@ -481,7 +481,7 @@ pub fn stored(conn: &Connection, path: &str) -> Result<Option<(Verdict, String, 
 /// grades existed).
 pub fn stored_grade(conn: &Connection, path: &Path, audible_khz: f64) -> Result<Option<(Grade, f64)>> {
     use rusqlite::OptionalExtension as _;
-    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let path = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let row: Option<(Option<String>, Option<f64>, Option<bool>)> = conn
         .query_row(
             "SELECT quality, cutoff_hz, steep FROM file_analysis WHERE path = ?1",

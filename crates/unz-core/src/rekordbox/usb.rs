@@ -662,7 +662,7 @@ pub fn drives() -> Vec<Drive> {
 
 /// Free space on the drive holding `path`, if it can be told.
 pub fn free_space(path: &Path) -> Option<u64> {
-    let path = path.canonicalize().ok()?;
+    let path = dunce::canonicalize(path).ok()?;
     let disks = sysinfo::Disks::new_with_refreshed_list();
     disks
         .list()

@@ -894,8 +894,8 @@ impl<S: Soulseek> Pipeline<S> {
     /// deleted, and the new file takes the old one's name (and folder); a file from
     /// your own music folders stays where it is, the track just points elsewhere.
     fn retire(&self, old: &Path, new: PathBuf) -> Result<PathBuf> {
-        let library = std::fs::canonicalize(&self.settings.library_dir).ok();
-        let ours = std::fs::canonicalize(old)
+        let library = dunce::canonicalize(&self.settings.library_dir).ok();
+        let ours = dunce::canonicalize(old)
             .ok()
             .zip(library)
             .is_some_and(|(o, lib)| o.starts_with(lib));
@@ -983,13 +983,34 @@ impl<S: Soulseek> Pipeline<S> {
     // ------------------------------------------------------------------- tick
 
     /// One worker step: progress downloads, start new ones, search one due track.
+    ///
+    /// The parts don't depend on each other: when one fails (a finished download
+    /// that can't be filed, a playlist that can't be written), the others still
+    /// run, so one bad file doesn't stop all downloads. The first error is returned.
     pub fn tick(&mut self) -> Result<()> {
-        self.mark_in_library(None)?;
-        self.poll_downloads()?;
-        self.start_downloads()?;
+        let mut first: Option<anyhow::Error> = None;
+        let mut keep = |r: Result<()>| {
+            if let Err(e) = r {
+                log::warn!("{e:#}");
+                first.get_or_insert(e);
+            }
+        };
+        keep(
+            self.mark_in_library(None)
+                .map(drop)
+                .context("finding tracks in the library"),
+        );
+        keep(self.poll_downloads().map(drop).context("checking downloads"));
+        keep(self.start_downloads().map(drop).context("starting downloads"));
         if self.playlists_dirty {
-            self.write_playlists()?;
+            keep(self.write_playlists().context("writing the playlists"));
         }
+        keep(self.search_one().context("searching"));
+        first.map_or(Ok(()), Err)
+    }
+
+    /// Searches one due track (or looks again for a better version of one).
+    fn search_one(&mut self) -> Result<()> {
         if self.time_until_search_allowed()? == Some(Duration::ZERO)
             && let Some(&track_id) = self.due_track_ids(Some(1))?.first()
         {
@@ -1427,7 +1448,7 @@ mod tests {
         assert_eq!((format.as_str(), depth, rate), ("flac", 16, 44100));
         assert_eq!((user.as_str(), remote.as_str()), ("alice", GOOD));
         assert!(imported_at.is_some());
-        let key = library_index::indexed_key(p.conn(), &std::fs::canonicalize(&dest).unwrap()).unwrap();
+        let key = library_index::indexed_key(p.conn(), &dunce::canonicalize(&dest).unwrap()).unwrap();
         assert_eq!(key.as_deref(), Some("artist|song|"));
     }
 
