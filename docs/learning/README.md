@@ -23,6 +23,7 @@ Read them in order; each takes about five minutes.
 | 13 | [Running a neural network: ONNX, tract and tensors](13-running-a-neural-network.md) | the sound model |
 | 14 | [Drawing your own element: GPUI's canvas](14-drawing-with-canvas.md) | waveforms and the player |
 | 15 | [Learning from a few examples](15-learning-from-a-few-examples.md) | sound tags taught by example |
+| 16 | [When one step fails: `?`, panics and `catch_unwind`](16-when-one-step-fails.md) | the worker that stopped |
 
 ## Running things
 

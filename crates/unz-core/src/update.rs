@@ -282,7 +282,8 @@ mod tests {
         let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         for (name, bytes) in files {
             writer
-                .start_file(*name, zip::write::SimpleFileOptions::default())
+                // as `ditto` packs a Mac app: the programs executable
+                .start_file(*name, zip::write::SimpleFileOptions::default().unix_permissions(0o755))
                 .unwrap();
             writer.write_all(bytes).unwrap();
         }
@@ -323,6 +324,12 @@ mod tests {
         assert_eq!(app_bundle(&exe).as_deref(), Some(app.as_path()));
         replace_app(&zip, &sha, &app)?;
         assert_eq!(std::fs::read_to_string(&exe)?, "new");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&exe)?.permissions().mode();
+            assert_eq!(mode & 0o111, 0o111, "the new program must stay executable: {mode:o}");
+        }
         assert!(dir.path().join("unz-unz.old.app/Contents/MacOS/unz-unz").exists());
         assert!(!dir.path().join(".unz-unz-update").exists());
         tidy(&exe);

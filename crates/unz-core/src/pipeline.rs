@@ -1257,6 +1257,8 @@ mod tests {
         cancelled: RefCell<Vec<String>>,
         transfers: RefCell<Vec<Transfer>>,
         fail_enqueue_for: HashSet<String>,
+        /// `downloads()` fails, as when slskd answers with an error.
+        fail_downloads: std::cell::Cell<bool>,
     }
 
     impl Soulseek for FakeSlskd {
@@ -1272,6 +1274,9 @@ mod tests {
             Ok(())
         }
         fn downloads(&self) -> Result<Vec<Transfer>> {
+            if self.fail_downloads.get() {
+                bail!("slskd: 500 Internal Server Error");
+            }
             Ok(self.transfers.borrow().clone())
         }
         fn cancel_download(&self, _: &str, transfer_id: &str) -> Result<()> {
@@ -1491,6 +1496,30 @@ mod tests {
         assert!(dir.path().join("library/Warmups/2026/Artist - Song.flac").exists());
         let m3u = std::fs::read_to_string(dir.path().join("library/_playlists/Warm- ups.m3u8")).unwrap();
         assert_eq!(m3u.lines().last(), Some("../Warmups/2026/Artist - Song.flac"));
+    }
+
+    #[test]
+    fn a_failing_part_of_the_round_does_not_stop_the_rest() {
+        const OTHER: &str = "@@d\\Music\\Other - Tune.flac";
+        let fake = FakeSlskd::with(&[
+            ("artist song", vec![resp("alice", GOOD, "flac", 300, true)]),
+            ("other tune", vec![resp("dana", OTHER, "flac", 300, true)]),
+        ]);
+        let (mut p, _tid, _dir) = setup(fake);
+        p.tick().unwrap(); // the first track: searched, its download started
+        assert_eq!(p.client().enqueued.borrow().len(), 1);
+
+        // slskd now fails to list the downloads; a new track comes in
+        p.client().fail_downloads.set(true);
+        rows::track(p.conn(), "Other", "Tune", None, Some(300.0));
+        let err = p.tick().unwrap_err();
+        assert!(format!("{err:#}").contains("checking downloads"), "{err:#}");
+        // the rest of the round still happened: the new track was searched and its download started
+        assert_eq!(
+            p.client().searches.borrow().last().map(String::as_str),
+            Some("other tune")
+        );
+        assert_eq!(p.client().enqueued.borrow().len(), 2);
     }
 
     #[test]

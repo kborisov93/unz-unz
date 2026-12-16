@@ -21,6 +21,8 @@ database are kept in that folder. It keeps itself up to date: once a day it look
 release, installs it (checked against its SHA-256), and offers a restart (Settings → Analysis
 and tags to turn that off; `unz update` does it by hand). Then see step 3 below.
 
+What changed in each version: [CHANGELOG.md](CHANGELOG.md).
+
 **Mac, ready to run:** download `unz-unz-<version>-macos.zip` (Apple Silicon and Intel) from
 [Releases](https://github.com/kborisov93/unz-unz/releases), unzip it, and move `unz-unz.app` to
 Applications. It isn't signed by Apple, so the first time: right-click it and choose Open (on
