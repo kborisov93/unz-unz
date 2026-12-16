@@ -1,7 +1,7 @@
 # unz-unz
 
-A desktop app that syncs YouTube playlists, SoundCloud likes/playlists and Bandcamp wishlists,
-finds the tracks on Soulseek through [slskd](https://github.com/slskd/slskd), downloads the best
+A desktop app that syncs YouTube playlists, SoundCloud likes/playlists, Bandcamp wishlists and
+Spotify playlists, finds the tracks on Soulseek through [slskd](https://github.com/slskd/slskd), downloads the best
 copy (lossless: FLAC, AIFF, WAV or ALAC; else MP3 320) and files it into a tagged library.
 Tracks you already have are skipped, and every source gets an .m3u8 playlist for Rekordbox.
 It analyzes and tags the library, keeps looking for a better copy of anything that sounds
@@ -20,6 +20,13 @@ are in [docs/learning](docs/learning/README.md).
 database are kept in that folder. It keeps itself up to date: once a day it looks for a new
 release, installs it (checked against its SHA-256), and offers a restart (Settings → Analysis
 and tags to turn that off; `unz update` does it by hand). Then see step 3 below.
+
+**Mac, ready to run:** download `unz-unz-<version>-macos.zip` (Apple Silicon and Intel) from
+[Releases](https://github.com/kborisov93/unz-unz/releases), unzip it, and move `unz-unz.app` to
+Applications. It isn't signed by Apple, so the first time: right-click it and choose Open (on
+macOS 15 and later: try to open it, then System Settings → Privacy & Security → Open Anyway).
+Settings and the library database are kept in `~/Library/Application Support/unz-unz`. It
+updates itself like the Windows version.
 
 **From source** (macOS, Linux, or Windows):
 
@@ -131,6 +138,9 @@ The pages:
     and **Search and downloads** (fix the parsed title, search with your own words, every file
     found with its score, near misses, and past downloads).
 - **Sources:** add, pause or remove sources; set each source's folder; write the playlists now.
+  Spotify playlists and albums are read from Spotify's public player page, so they need no
+  account or setup, but only the first 100 tracks of a list are seen, and only public lists
+  (not Liked Songs). Spotify's own API would need Premium and a developer app for each user.
 - **USB:** put the library (or some sources, each as a playlist) on a USB stick for Pioneer
   players, in the old Device Library format, the new OneLibrary, or both; check a stick; write a
   `rekordbox.xml` for Rekordbox itself.

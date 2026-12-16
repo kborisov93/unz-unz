@@ -1,11 +1,13 @@
 //! Updates from the GitHub releases.
 //!
-//! The Windows zip from the Releases page updates itself (it's built with
-//! `UNZ_RELEASE_BUILD` set, see `scripts/windows-release.sh`): the app asks GitHub
-//! for the latest release, downloads its zip, checks it against the published
-//! SHA-256, and swaps the programs. A running program can't be overwritten on
-//! Windows, but it can be renamed: `unz-unz.exe` becomes `unz-unz.old.exe` and the
-//! new one takes its name. The next start runs it and deletes the old one.
+//! The downloads from the Releases page update themselves (they're built with
+//! `UNZ_RELEASE_BUILD` set, see `scripts/windows-release.sh` and
+//! `scripts/macos-release.sh`): the app asks GitHub for the latest release,
+//! downloads the zip for its system, checks it against the published SHA-256,
+//! and swaps itself out. A running program can't be overwritten, but it can be
+//! renamed: on Windows `unz-unz.exe` becomes `unz-unz.old.exe` and the new one
+//! takes its name; on a Mac the whole `unz-unz.app` is swapped the same way. The
+//! next start runs the new one and deletes the old.
 //!
 //! Builds from source only say that a new version is out: replacing a program
 //! someone built themselves would be wrong.
@@ -26,9 +28,25 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The programs in the zip that replace their namesakes next to this one.
 const PROGRAMS: [&str; 2] = ["unz-unz.exe", "unz.exe"];
 
-/// True for the Windows zip from the Releases page, which can replace itself.
+/// True for the downloads from the Releases page, which can replace themselves.
 pub fn self_updating() -> bool {
-    option_env!("UNZ_RELEASE_BUILD").is_some() && cfg!(windows)
+    option_env!("UNZ_RELEASE_BUILD").is_some() && (cfg!(windows) || cfg!(target_os = "macos"))
+}
+
+/// The release file for this system.
+pub fn download_name(version: &str) -> String {
+    if cfg!(target_os = "macos") {
+        format!("unz-unz-{version}-macos.zip")
+    } else {
+        format!("unz-unz-{version}-windows-x64.zip")
+    }
+}
+
+/// The `.app` folder a Mac program runs from, if it does.
+pub fn app_bundle(exe: &Path) -> Option<PathBuf> {
+    exe.ancestors()
+        .find(|p| p.extension().is_some_and(|e| e == "app"))
+        .map(Path::to_path_buf)
 }
 
 /// A published release newer than this program.
@@ -37,7 +55,7 @@ pub struct Release {
     pub version: String,
     /// The release's page, for its notes.
     pub page: String,
-    /// The Windows zip and its checksum file, when the release has them.
+    /// The zip for this system and its checksum file, when the release has them.
     pub zip: Option<String>,
     pub sha256: Option<String>,
 }
@@ -57,6 +75,10 @@ pub fn is_newer(candidate: &str, current: &str) -> bool {
 
 /// Reads GitHub's answer about the latest release; `None` if it isn't newer.
 fn parse(json: &serde_json::Value, current: &str) -> Option<Release> {
+    parse_named(json, current, download_name)
+}
+
+fn parse_named(json: &serde_json::Value, current: &str, name: fn(&str) -> String) -> Option<Release> {
     let tag = json["tag_name"].as_str()?;
     if !is_newer(tag, current) {
         return None;
@@ -67,7 +89,7 @@ fn parse(json: &serde_json::Value, current: &str) -> Option<Release> {
             (a["name"].as_str()? == name).then(|| a["browser_download_url"].as_str().map(str::to_owned))?
         })
     };
-    let zip_name = format!("unz-unz-{version}-windows-x64.zip");
+    let zip_name = name(&version);
     Some(Release {
         page: json["html_url"].as_str().unwrap_or_default().to_owned(),
         zip: asset(&zip_name),
@@ -101,11 +123,11 @@ pub fn check() -> Result<Option<Release>> {
     Ok(parse(&json, VERSION))
 }
 
-/// Downloads the release's zip, checks it, and puts its programs in place of
-/// those in `dir`. Takes effect at the next start.
-pub fn install(release: &Release, dir: &Path) -> Result<()> {
+/// Downloads the release's zip, checks it, and puts it in place of this
+/// program (`exe`; on a Mac, the `.app` it's in). Takes effect at the next start.
+pub fn install(release: &Release, exe: &Path) -> Result<()> {
     let (Some(zip_url), Some(sha_url)) = (&release.zip, &release.sha256) else {
-        bail!("version {} has no Windows download", release.version);
+        bail!("version {} has no download for this system", release.version);
     };
     let agent = agent(900);
     let mut sha_text = String::new();
@@ -127,18 +149,56 @@ pub fn install(release: &Release, dir: &Path) -> Result<()> {
         .limit(500 << 20)
         .reader()
         .read_to_end(&mut zip)?;
-    replace(&zip, &sha_text, dir)
+    match app_bundle(exe) {
+        Some(app) => replace_app(&zip, &sha_text, &app),
+        None => replace(&zip, &sha_text, exe.parent().context("where this program is")?),
+    }
+}
+
+/// Refuses a download whose checksum doesn't match the published one.
+fn verify(zip: &[u8], sha_text: &str) -> Result<()> {
+    let expected = sha_text.split_whitespace().next().unwrap_or_default().to_lowercase();
+    if expected != format!("{:x}", Sha256::digest(zip)) {
+        bail!("the download is damaged (its checksum doesn't match); nothing was changed");
+    }
+    Ok(())
+}
+
+/// The Mac way: unpacks the zip's `.app` beside the current one, moves the
+/// current one aside (`unz-unz.old.app`, allowed while it runs) and puts the new
+/// one in its place.
+pub fn replace_app(zip: &[u8], sha_text: &str, app: &Path) -> Result<()> {
+    verify(zip, sha_text)?;
+    let parent = app.parent().context("where the app is")?;
+    let staging = parent.join(".unz-unz-update");
+    let _ = std::fs::remove_dir_all(&staging);
+    zip::ZipArchive::new(std::io::Cursor::new(zip))?
+        .extract(&staging)
+        .with_context(|| format!("unpacking into {}", staging.display()))?;
+    let new = std::fs::read_dir(&staging)?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .find(|p| p.extension().is_some_and(|e| e == "app"))
+        .context("the download has no app in it")?;
+    let old = old_app(app);
+    let _ = std::fs::remove_dir_all(&old);
+    std::fs::rename(app, &old).with_context(|| format!("moving {} aside", app.display()))?;
+    if let Err(e) = std::fs::rename(&new, app) {
+        let _ = std::fs::rename(&old, app); // put it back
+        return Err(e).with_context(|| format!("putting the new {} in place", app.display()));
+    }
+    let _ = std::fs::remove_dir_all(&staging);
+    Ok(())
+}
+
+fn old_app(app: &Path) -> PathBuf {
+    app.with_file_name("unz-unz.old.app")
 }
 
 /// Checks `zip` against the checksum file's text ("<hex>  <name>") and swaps the
 /// programs in `dir`: each current one is renamed `<name>.old.exe` (allowed while
 /// it runs) and the new one takes its place.
 pub fn replace(zip: &[u8], sha_text: &str, dir: &Path) -> Result<()> {
-    let expected = sha_text.split_whitespace().next().unwrap_or_default().to_lowercase();
-    let actual = format!("{:x}", Sha256::digest(zip));
-    if expected != actual {
-        bail!("the download is damaged (its checksum doesn't match); nothing was changed");
-    }
+    verify(zip, sha_text)?;
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(zip))?;
     // first unpack everything beside the current programs, so a failure leaves them alone
     let mut staged = Vec::new();
@@ -176,10 +236,14 @@ fn old_name(program: &Path) -> PathBuf {
     program.with_extension("old.exe")
 }
 
-/// Deletes the programs an update moved aside (at startup, once they've stopped).
-pub fn tidy(dir: &Path) {
-    for program in PROGRAMS {
-        let _ = std::fs::remove_file(old_name(&dir.join(program)));
+/// Deletes what an update moved aside (at startup, once it has stopped).
+pub fn tidy(exe: &Path) {
+    if let Some(app) = app_bundle(exe) {
+        let _ = std::fs::remove_dir_all(old_app(&app));
+    } else if let Some(dir) = exe.parent() {
+        for program in PROGRAMS {
+            let _ = std::fs::remove_file(old_name(&dir.join(program)));
+        }
     }
 }
 
@@ -206,11 +270,12 @@ mod tests {
                 {"name": "unz-unz-0.2.0-windows-x64.zip.sha256", "browser_download_url": "https://example.org/s"},
             ],
         });
-        let release = parse(&answer, "0.1.0").unwrap();
+        let windows = |v: &str| format!("unz-unz-{v}-windows-x64.zip");
+        let release = parse_named(&answer, "0.1.0", windows).unwrap();
         assert_eq!(release.version, "0.2.0");
         assert_eq!(release.zip.as_deref(), Some("https://example.org/z"));
         assert_eq!(release.sha256.as_deref(), Some("https://example.org/s"));
-        assert_eq!(parse(&answer, "0.2.0"), None);
+        assert_eq!(parse_named(&answer, "0.2.0", windows), None);
     }
 
     fn zip_with(files: &[(&str, &[u8])]) -> Vec<u8> {
@@ -238,8 +303,30 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.path().join("unz-unz.exe"))?, "new app");
         assert_eq!(std::fs::read_to_string(dir.path().join("unz.exe"))?, "new cli");
         assert_eq!(std::fs::read_to_string(dir.path().join("unz-unz.old.exe"))?, "old app");
-        tidy(dir.path());
+        tidy(&dir.path().join("unz-unz.exe"));
         assert!(!dir.path().join("unz-unz.old.exe").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn swaps_a_mac_app() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let app = dir.path().join("unz-unz.app");
+        std::fs::create_dir_all(app.join("Contents/MacOS"))?;
+        std::fs::write(app.join("Contents/MacOS/unz-unz"), "old")?;
+        let zip = zip_with(&[
+            ("unz-unz.app/Contents/MacOS/unz-unz", b"new"),
+            ("unz-unz.app/Contents/Info.plist", b"x"),
+        ]);
+        let sha = format!("{:x}  unz-unz-0.2.0-macos.zip", Sha256::digest(&zip));
+        let exe = app.join("Contents/MacOS/unz-unz");
+        assert_eq!(app_bundle(&exe).as_deref(), Some(app.as_path()));
+        replace_app(&zip, &sha, &app)?;
+        assert_eq!(std::fs::read_to_string(&exe)?, "new");
+        assert!(dir.path().join("unz-unz.old.app/Contents/MacOS/unz-unz").exists());
+        assert!(!dir.path().join(".unz-unz-update").exists());
+        tidy(&exe);
+        assert!(!dir.path().join("unz-unz.old.app").exists());
         Ok(())
     }
 

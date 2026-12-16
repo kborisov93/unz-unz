@@ -37,9 +37,9 @@ impl Updater {
     pub fn new(data: Entity<AppData>, cx: &mut Context<Self>) -> Self {
         let exe = std::env::current_exe().ok();
         if update::self_updating()
-            && let Some(dir) = exe.as_ref().and_then(|e| e.parent())
+            && let Some(exe) = &exe
         {
-            update::tidy(dir); // what the last update moved aside
+            update::tidy(exe); // what the last update moved aside
         }
         let task = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(FIRST_LOOK).await;
@@ -71,13 +71,8 @@ impl Updater {
     }
 
     async fn found(this: &WeakEntity<Self>, release: Release, cx: &mut AsyncApp) {
-        let dir = this
-            .update(cx, |u, _| {
-                u.exe.as_ref().and_then(|e| e.parent()).map(|d| d.to_path_buf())
-            })
-            .ok()
-            .flatten();
-        let Some(dir) = dir.filter(|_| update::self_updating() && release.zip.is_some()) else {
+        let exe = this.update(cx, |u, _| u.exe.clone()).ok().flatten();
+        let Some(exe) = exe.filter(|_| update::self_updating() && release.zip.is_some()) else {
             this.update(cx, |u, cx| u.set(State::Out(release), cx)).ok();
             return;
         };
@@ -85,7 +80,7 @@ impl Updater {
         this.update(cx, |u, cx| u.set(State::Installing(version.clone()), cx))
             .ok();
         let result = cx
-            .background_spawn(async move { update::install(&release, &dir) })
+            .background_spawn(async move { update::install(&release, &exe) })
             .await;
         let state = match result {
             Ok(()) => State::Ready(version),
@@ -120,7 +115,18 @@ impl Updater {
                 return;
             }
         }
-        #[cfg(not(windows))]
+        // a Mac app is started with `open`, after a moment for the same reason
+        #[cfg(target_os = "macos")]
+        if let Some(app) = update::app_bundle(&exe)
+            && let Err(e) = std::process::Command::new("sh")
+                .args(["-c", "sleep 4; open \"$0\""])
+                .arg(&app)
+                .spawn()
+        {
+            log::warn!("restarting: {e}");
+            return;
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         if let Err(e) = std::process::Command::new(&exe).spawn() {
             log::warn!("restarting: {e}");
             return;

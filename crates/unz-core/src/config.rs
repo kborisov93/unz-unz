@@ -385,6 +385,15 @@ impl Default for UpdateSettings {
     }
 }
 
+/// Where a Mac app keeps its settings and library database:
+/// `~/Library/Application Support/unz-unz`. `None` outside an `.app`.
+pub fn app_home() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    crate::update::app_bundle(&exe)?;
+    let home = std::env::var_os("HOME")?;
+    Some(PathBuf::from(home).join("Library/Application Support/unz-unz"))
+}
+
 /// How the app looks: kept across restarts.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -481,7 +490,16 @@ impl Settings {
     }
 
     /// Defaults, then `config.toml`, then `.env` and the environment.
+    ///
+    /// The files are looked for in the current folder, where the launchers and the
+    /// Windows download start the program. A Mac app started from Finder starts in
+    /// "/", so a program inside an `.app` moves to its own folder first (see
+    /// `app_home`).
     pub fn load() -> Result<Settings> {
+        if let Some(home) = app_home() {
+            std::fs::create_dir_all(&home).with_context(|| format!("creating {}", home.display()))?;
+            std::env::set_current_dir(&home).with_context(|| format!("opening {}", home.display()))?;
+        }
         let config = std::env::var_os("UNZ_CONFIG")
             .map(PathBuf::from)
             .unwrap_or_else(|| "config.toml".into());

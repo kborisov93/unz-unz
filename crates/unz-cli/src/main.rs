@@ -933,7 +933,7 @@ fn dur(seconds: Option<f64>) -> String {
     }
 }
 
-/// Prints rows in aligned columns; very long cells are cut.
+/// `unz update`: looks for a new version, and installs it where that's possible.
 fn update(zip: Option<PathBuf>) -> Result<i32> {
     use unz_core::update;
     let dir = std::env::current_exe()?
@@ -956,7 +956,7 @@ fn update(zip: Option<PathBuf>) -> Result<i32> {
         return Ok(0);
     }
     println!("Getting version {}…", release.version);
-    update::install(&release, &dir)?;
+    update::install(&release, &std::env::current_exe()?)?;
     println!("Version {} is installed; it runs from the next start.", release.version);
     Ok(0)
 }
@@ -1256,6 +1256,7 @@ fn check(db: &Database, s: &Settings, files: Vec<PathBuf>, pictures: bool, probl
     Ok(0)
 }
 
+/// Prints rows in aligned columns; very long cells are cut.
 fn table(headers: &[&str], rows: impl IntoIterator<Item = Vec<String>>) {
     const MAX: usize = 60;
     let cut = |s: &str| -> String {

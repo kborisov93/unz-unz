@@ -1,0 +1,28 @@
+# Builds the Mac app (scripts/macos-release.sh). On a version tag it attaches the
+# zip and its checksum to that tag's GitHub release (which must exist, draft or not);
+# started by hand, it keeps them as a downloadable artifact of the run.
+name: macOS build
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: scripts/macos-release.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: |
+            target/macos-release/*.zip
+            target/macos-release/*.zip.sha256
+      - if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" target/macos-release/*.zip target/macos-release/*.zip.sha256 --clobber
