@@ -38,7 +38,7 @@ impl Database {
     /// A new connection with the same settings the Python version uses.
     pub fn connect(&self) -> Result<Connection> {
         let conn = Connection::open(&self.path).with_context(|| format!("opening {}", self.path.display()))?;
-        conn.busy_timeout(Duration::from_secs(5))?;
+        conn.busy_timeout(Duration::from_secs(15))?; // several threads write: wait, don't fail
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
         Ok(conn)
     }

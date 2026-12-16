@@ -206,8 +206,8 @@ impl Workspace {
     fn engine_status(&self, cx: &App) -> Option<(String, bool)> {
         let snapshot = self.data.read(cx).snapshot();
         let (worker, slskd) = (snapshot.worker.as_ref()?, snapshot.slskd.as_ref()?);
-        if let Some(error) = &worker.last_error {
-            return Some((error.clone(), true));
+        if let Some(error) = worker.problems() {
+            return Some((error, true));
         }
         if !slskd.warning.is_empty() {
             return Some((slskd.warning.clone(), true));

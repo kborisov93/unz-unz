@@ -238,7 +238,7 @@ impl<S: Soulseek> Pipeline<S> {
     // ----------------------------------------------------------------- search
 
     /// (searches in the last 24 hours, time of the last search)
-    fn search_history(&self) -> Result<(u32, Option<NaiveDateTime>)> {
+    pub fn search_history(&self) -> Result<(u32, Option<NaiveDateTime>)> {
         let since = format_time(now() - TimeDelta::days(1));
         let (count, last): (u32, Option<String>) = self.conn.query_row(
             "SELECT (SELECT count(*) FROM search_log WHERE created_at >= ?1), (SELECT max(created_at) FROM search_log)",
@@ -471,12 +471,19 @@ impl<S: Soulseek> Pipeline<S> {
     pub fn start_downloads(&mut self) -> Result<usize> {
         let mut started = 0;
         loop {
-            let active: i64 = self.conn.query_row(
-                "SELECT count(*) FROM downloads WHERE state IN ('queued', 'in_progress')",
+            // A download waiting in the other side's upload queue ("Queued, Remotely")
+            // may wait an hour; it shouldn't hold up the others. So those count
+            // against their own limit, and the rest against `max_active`.
+            let (waiting, active): (i64, i64) = self.conn.query_row(
+                "SELECT coalesce(sum(slskd_state LIKE '%Remotely%'), 0),
+                        coalesce(sum(slskd_state IS NULL OR slskd_state NOT LIKE '%Remotely%'), 0)
+                 FROM downloads WHERE state IN ('queued', 'in_progress')",
                 [],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
-            if active as usize >= self.settings.download.max_active {
+            let d = &self.settings.download;
+            // a new one might well end up waiting too, so it needs room in both
+            if active as usize >= d.max_active || (waiting + active) as usize >= d.max_active + d.max_waiting {
                 return Ok(started);
             }
             let next: Option<i64> = self
@@ -860,6 +867,8 @@ impl<S: Soulseek> Pipeline<S> {
                 ],
             )?;
         }
+        // the analysis threads leave it alone while it's analysed here, from the audio in hand
+        let _claim = crate::analysis::claim(&dest);
         library_index::add_file(&self.conn, &dest)?;
         if let Some((report, audio)) = checked {
             quality::store(&self.conn, &dest, &report)?;
@@ -1496,6 +1505,54 @@ mod tests {
         assert!(dir.path().join("library/Warmups/2026/Artist - Song.flac").exists());
         let m3u = std::fs::read_to_string(dir.path().join("library/_playlists/Warm- ups.m3u8")).unwrap();
         assert_eq!(m3u.lines().last(), Some("../Warmups/2026/Artist - Song.flac"));
+    }
+
+    #[test]
+    fn downloads_waiting_in_a_peer_queue_leave_room_for_others() {
+        let names = ["Song", "Tune", "Track", "Groove"];
+        let results: Vec<(String, Vec<SearchResponse>)> = names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                let file = format!("@@u{i}\\Music\\Artist - Album\\01 - Artist - {n}.flac");
+                (
+                    format!("artist {}", n.to_lowercase()),
+                    vec![resp(&format!("user{i}"), &file, "flac", 300, true)],
+                )
+            })
+            .collect();
+        let fake = FakeSlskd {
+            results: results.into_iter().collect(),
+            ..Default::default()
+        };
+        let (mut p, first, _dir) = setup(fake);
+        p.settings.download.max_active = 2;
+        p.settings.download.max_waiting = 1;
+        let mut ids = vec![first];
+        for n in &names[1..] {
+            ids.push(rows::track(p.conn(), "Artist", n, None, Some(300.0)));
+        }
+        for id in &ids {
+            p.search_track(*id).unwrap();
+        }
+        p.start_downloads().unwrap();
+        assert_eq!(p.client().enqueued.borrow().len(), 2, "two at a time");
+
+        // both peers put us in their queue: they wait, and one more may start
+        let enqueued = p.client().enqueued.borrow().clone();
+        for (n, (user, file)) in enqueued.iter().enumerate() {
+            p.client()
+                .set_state(user, file, "Queued, Remotely", 0.0, &format!("t{n}"));
+        }
+        p.poll_downloads().unwrap();
+        p.start_downloads().unwrap();
+        assert_eq!(
+            p.client().enqueued.borrow().len(),
+            3,
+            "room for one more while two wait"
+        );
+        p.start_downloads().unwrap();
+        assert_eq!(p.client().enqueued.borrow().len(), 3, "but no more than 2 + 1 in all");
     }
 
     #[test]

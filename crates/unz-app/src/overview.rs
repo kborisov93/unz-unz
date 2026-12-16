@@ -142,15 +142,25 @@ impl Render for OverviewPage {
             panel("Worker", cx)
                 .child(muted(
                     format!(
-                        "Soulseek: {slskd} · last step {} · last sync {} · library scanned {}{}",
+                        "Soulseek: {slskd} · last step {} · last sync {} · library scanned {}{} · {} files analysed \
+                         at once{}",
                         ago(w.last_tick),
                         ago(w.last_sync),
                         ago(w.last_scan),
-                        w.library_files.map(|n| format!(" ({n} files)")).unwrap_or_default()
+                        w.library_files.map(|n| format!(" ({n} files)")).unwrap_or_default(),
+                        w.analysis_threads,
+                        match w.searches_today {
+                            Some((n, cap)) if n >= cap => format!(
+                                " · {n} searches in the last 24 hours: the daily limit, so searching waits \
+                                 (search.daily_cap)"
+                            ),
+                            Some((n, cap)) => format!(" · {n} of {cap} searches in the last 24 hours"),
+                            None => String::new(),
+                        }
                     ),
                     cx,
                 ))
-                .when_some(w.last_error.clone(), |p, e| {
+                .when_some(w.problems(), |p, e| {
                     p.child(
                         div()
                             .text_sm()

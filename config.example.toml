@@ -36,7 +36,8 @@ accept_mp3_320 = true   # fall back to MP3 320 when there is no lossless copy
 accept_mp3_v0 = false   # also allow VBR V0
 
 [download]
-max_active = 3          # concurrent downloads
+max_active = 5          # downloads transferring at once
+max_waiting = 10        # more may wait in other people's upload queues meanwhile
 queue_timeout_min = 60  # give up on a peer that keeps us queued this long
 
 [library]
@@ -79,6 +80,7 @@ sync_interval_min = 360 # re-read sources every 6 hours
 # bpm_min = 85.0
 # bpm_max = 175.0
 # key_notation = "camelot"                  # or "musical" (Am), "openkey" (1m)
+# threads = 0                               # files analysed at once; 0: half the cores, at most 4
 
 [tagging]
 # write BPM, key and energy into the files' tags

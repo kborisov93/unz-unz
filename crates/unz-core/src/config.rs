@@ -176,8 +176,11 @@ impl Default for MatchSettings {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DownloadSettings {
-    /// Concurrent downloads.
+    /// Downloads transferring at once.
     pub max_active: usize,
+    /// Downloads waiting in other people's upload queues, on top of those: a peer
+    /// that queues us doesn't hold up the others.
+    pub max_waiting: usize,
     /// Give up on a peer that keeps us queued this long.
     pub queue_timeout_min: u32,
     /// Give up on a transfer that stops moving.
@@ -187,7 +190,8 @@ pub struct DownloadSettings {
 impl Default for DownloadSettings {
     fn default() -> Self {
         DownloadSettings {
-            max_active: 3,
+            max_active: 5,
+            max_waiting: 10,
             queue_timeout_min: 60,
             stall_timeout_min: 15,
         }
@@ -309,6 +313,21 @@ pub struct AnalysisSettings {
     pub bpm_min: f64,
     pub bpm_max: f64,
     pub key_notation: KeyNotation,
+    /// Files analysed at once (each also gets the sound model); 0: half the
+    /// processor's cores, at most 4.
+    pub threads: usize,
+}
+
+impl AnalysisSettings {
+    /// How many analysis threads to run.
+    pub fn thread_count(&self) -> usize {
+        match self.threads {
+            0 => std::thread::available_parallelism()
+                .map_or(2, |n| n.get() / 2)
+                .clamp(1, 4),
+            n => n,
+        }
+    }
 }
 
 impl Default for AnalysisSettings {
@@ -318,6 +337,7 @@ impl Default for AnalysisSettings {
             bpm_min: 85.0,
             bpm_max: 175.0,
             key_notation: KeyNotation::Camelot,
+            threads: 0,
         }
     }
 }

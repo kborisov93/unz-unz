@@ -3,8 +3,10 @@
 //! decode of the file, at about 22 kHz (half of CD quality, plenty for rhythm
 //! and pitch, and twice as fast).
 //!
-//! The worker analyzes library files one at a time in the background; results
-//! go into the `file_analysis` table next to the spectrum check (`quality.rs`).
+//! The worker analyzes library files in the background, on a few threads at once
+//! (see `worker.rs`); results go into the `file_analysis` table next to the
+//! spectrum check (`quality.rs`). A file being worked on is *claimed* (`claim`),
+//! so two threads never take the same one.
 
 pub mod cues;
 pub mod energy;
@@ -12,10 +14,12 @@ pub mod key;
 pub mod tempo;
 pub mod waveform;
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use anyhow::{Context as _, Result};
-use rusqlite::{Connection, OptionalExtension as _, params};
+use rusqlite::{Connection, params};
 
 use crate::config::{AnalysisSettings, Settings};
 use crate::db::{format_time, now};
@@ -195,17 +199,71 @@ pub fn analyze_decoded(conn: &Connection, settings: &Settings, path: &Path, audi
 /// The next library file that still needs the spectrum check or the analysis
 /// (newest files first).
 pub fn next_unprocessed(conn: &Connection, settings: &Settings) -> Result<Option<PathBuf>> {
-    let path: Option<String> = conn
-        .query_row(
-            "SELECT l.path FROM library_files l LEFT JOIN file_analysis a ON a.path = l.path
-             WHERE a.path IS NULL OR a.size != l.size OR a.mtime != l.mtime
-                OR (a.error IS NULL AND ((?1 AND (a.quality IS NULL OR a.steep IS NULL)) OR (?2 AND a.version < ?3)))
-             ORDER BY l.id DESC LIMIT 1",
-            params![settings.quality.check_downloads, settings.analysis.enabled, VERSION],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(path.map(PathBuf::from))
+    // files other threads are on are skipped: ask for that many more
+    let skip = claimed_files() as i64;
+    let mut stmt = conn.prepare(
+        "SELECT l.path FROM library_files l LEFT JOIN file_analysis a ON a.path = l.path
+         WHERE a.path IS NULL OR a.size != l.size OR a.mtime != l.mtime
+            OR (a.error IS NULL AND ((?1 AND (a.quality IS NULL OR a.steep IS NULL)) OR (?2 AND a.version < ?3)))
+         ORDER BY l.id DESC LIMIT ?4",
+    )?;
+    let paths = stmt.query_map(
+        params![
+            settings.quality.check_downloads,
+            settings.analysis.enabled,
+            VERSION,
+            skip + 1
+        ],
+        |r| r.get::<_, String>(0),
+    )?;
+    first_unclaimed(paths)
+}
+
+/// Files a thread is working on (analysis, the sound model, an import).
+static CLAIMED: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
+
+/// A file being worked on; dropping it lets go.
+#[derive(Debug)]
+pub struct Claim(PathBuf);
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        if let Some(set) = CLAIMED.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            set.remove(&self.0);
+        }
+    }
+}
+
+/// Takes `path` for this thread; `None` if another thread has it.
+pub fn claim(path: &Path) -> Option<Claim> {
+    let mut set = CLAIMED.lock().unwrap_or_else(|e| e.into_inner());
+    set.get_or_insert_with(HashSet::new)
+        .insert(path.to_path_buf())
+        .then(|| Claim(path.to_path_buf()))
+}
+
+pub(crate) fn claimed_files() -> usize {
+    CLAIMED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map_or(0, HashSet::len)
+}
+
+/// The first of `paths` no thread is working on.
+pub(crate) fn first_unclaimed(paths: impl Iterator<Item = rusqlite::Result<String>>) -> Result<Option<PathBuf>> {
+    let claimed = CLAIMED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .unwrap_or_default();
+    for path in paths {
+        let path = PathBuf::from(path?);
+        if !claimed.contains(&path) {
+            return Ok(Some(path));
+        }
+    }
+    Ok(None)
 }
 
 /// Decodes and analyzes one file without storing anything (for `unz analyze FILE`).

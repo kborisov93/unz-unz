@@ -1,9 +1,17 @@
 //! The background worker: now and then it syncs the sources and rescans the
 //! library; every few seconds it searches one track and moves downloads along.
 //!
-//! It runs on its own thread, so slow network calls never freeze the window.
-//! The window reads its state through `Worker::state()`.
+//! Work that doesn't need Soulseek runs beside it, in *lanes*: threads that keep
+//! going while there's work and sleep when there's none. Several analysis lanes
+//! (tempo, key, the sound model: a couple of seconds of computing per file) work
+//! on different files at once, and one lane fetches pictures and online tags at
+//! the pace MusicBrainz allows. Before, all of it took turns with the searches,
+//! one file per 10-second round, which left a big library waiting for days.
+//!
+//! Everything runs off the window's thread, so slow work never freezes it. The
+//! window reads the state through `Worker::state()`.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -12,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use chrono::NaiveDateTime;
+use rusqlite::Connection;
 
 use crate::analysis;
 use crate::config::Settings;
@@ -36,6 +45,25 @@ pub struct WorkerState {
     pub last_scan: Option<NaiveDateTime>,
     pub library_files: Option<usize>,
     pub last_error: Option<String>,
+    /// The lanes' latest problems, by lane ("analysis 2", "pictures and tags").
+    pub lane_errors: BTreeMap<String, String>,
+    /// How many files are analysed at once.
+    pub analysis_threads: usize,
+    /// Searches in the last 24 hours, and the most allowed (`search.daily_cap`).
+    pub searches_today: Option<(u32, u32)>,
+}
+
+impl WorkerState {
+    /// Everything that went wrong lately, for the window; `None` if nothing.
+    pub fn problems(&self) -> Option<String> {
+        let all: Vec<&str> = self
+            .last_error
+            .iter()
+            .map(String::as_str)
+            .chain(self.lane_errors.values().map(String::as_str))
+            .collect();
+        (!all.is_empty()).then(|| all.join("; "))
+    }
 }
 
 /// Lets the window stop the worker or wake it early.
@@ -68,7 +96,7 @@ impl Control {
 pub struct Worker {
     state: Arc<Mutex<WorkerState>>,
     control: Arc<Control>,
-    thread: Option<JoinHandle<()>>,
+    threads: Vec<JoinHandle<()>>,
 }
 
 impl Worker {
@@ -80,17 +108,27 @@ impl Worker {
             ..Default::default()
         }));
         let control = Arc::new(Control::default());
-        let thread = {
+        let mut threads = Vec::new();
+        let analysis_threads = base.analysis.thread_count();
+        state.lock().unwrap().analysis_threads = analysis_threads;
+        for n in 1..=analysis_threads {
+            let lane = Lane::new(format!("analysis {n}"), &db, &base, &state, &control);
+            threads.push(spawn(&lane.name.clone(), move || lane.run(analyse_one)));
+        }
+        let lane = Lane::new("pictures and tags".into(), &db, &base, &state, &control);
+        threads.push(spawn("pictures and tags", move || {
+            let web = online::UreqWeb::default();
+            let mut tried = (None, None);
+            lane.run(move |conn, settings, errors| look_up_one(conn, settings, &web, &mut tried, errors))
+        }));
+        {
             let (state, control) = (state.clone(), control.clone());
-            thread::Builder::new()
-                .name("unz-worker".into())
-                .spawn(move || run(db, base, manager, &state, &control))
-                .expect("starting the worker thread")
-        };
+            threads.push(spawn("worker", move || run(db, base, manager, &state, &control)));
+        }
         Worker {
             state,
             control,
-            thread: Some(thread),
+            threads,
         }
     }
 
@@ -120,7 +158,7 @@ impl Drop for Worker {
     fn drop(&mut self) {
         *self.control.stop.lock().unwrap() = true;
         self.control.wake_up();
-        if let Some(thread) = self.thread.take() {
+        for thread in self.threads.drain(..) {
             let _ = thread.join();
         }
     }
@@ -133,7 +171,6 @@ fn run(
     state: &Mutex<WorkerState>,
     control: &Arc<Control>,
 ) {
-    let web = online::UreqWeb::default();
     let mut pipeline: Option<Pipeline<SlskdClient>> = None;
     let mut slskd_key = (String::new(), String::new());
     let (mut last_sync, mut last_scan): (Option<Instant>, Option<Instant>) = (None, None);
@@ -232,73 +269,8 @@ fn run(
             if pipe.playlists_dirty {
                 step("writing the playlists", &mut errors, || pipe.write_playlists());
             }
-
-            // one library file per tick: the spectrum check and the analysis
-            let next = if settings.quality.check_downloads || settings.analysis.enabled {
-                step("analysis", &mut errors, || {
-                    analysis::next_unprocessed(pipe.conn(), &settings)
-                })
-                .flatten()
-            } else {
-                None
-            };
-            if let Some(path) = next {
-                let done = step("analysis", &mut errors, || {
-                    let done = analysis::process(pipe.conn(), &path, &settings)?;
-                    if let Some(a) = &done.analysis
-                        && let Err(e) = tagging::write_analysis(pipe.conn(), &settings, &path, a)
-                    {
-                        log::warn!("could not tag {}: {e:#}", path.display());
-                    }
-                    if let Some(report) = &done.quality {
-                        if report.verdict != quality::Verdict::Ok {
-                            log::info!("{}: {}", path.display(), report.note);
-                        }
-                        crate::pipeline::grade_file(pipe.conn(), &settings, &path, report)?;
-                    }
-                    Ok(())
-                });
-                if done.is_none() {
-                    // don't stumble over the same file every few seconds
-                    let _ = analysis::mark_failed(pipe.conn(), &path, errors.last().map_or("failed", |e| e));
-                }
-            }
-            // one file a tick for the sound model, once the analysis is through
-            else if settings.sound.enabled
-                && let Some(path) = step("the sound model", &mut errors, || {
-                    crate::sound::next_unheard(pipe.conn())
-                })
-                .flatten()
-            {
-                let heard = step("the sound model", &mut errors, || {
-                    crate::sound::process(pipe.conn(), &settings, &path)
-                });
-                if heard.is_none() {
-                    let _ = crate::sound::mark_unheard(pipe.conn(), &path);
-                }
-            }
-            // one track picture per tick
-            if let Some(track_id) = step("pictures", &mut errors, || {
-                crate::artwork::next_without_art(pipe.conn())
-            })
-            .flatten()
-                && let Some(Err(e)) = step("pictures", &mut errors, || {
-                    Ok(crate::artwork::fill(pipe.conn(), &settings, &web, track_id))
-                })
-            {
-                log::info!("picture for track {track_id}: {e:#}");
-            }
-            // one online lookup per tick (MusicBrainz allows one request a second)
-            if settings.tagging.online
-                && let Some(track_id) = step("tags", &mut errors, || online::next_untagged(pipe.conn())).flatten()
-            {
-                step("tags", &mut errors, || {
-                    let outcome = online::tag_track(pipe.conn(), &settings, &web, track_id, false)?;
-                    for e in &outcome.errors {
-                        log::info!("tagging track {track_id}: {e}");
-                    }
-                    Ok(())
-                });
+            if let Some((count, _)) = step("counting searches", &mut errors, || pipe.search_history()) {
+                state.lock().unwrap().searches_today = Some((count, settings.search.daily_cap));
             }
         }
 
@@ -310,6 +282,165 @@ fn run(
         control.sleep(Duration::from_secs_f64(tick_s.max(0.5)));
     }
     state.lock().unwrap().running = false;
+}
+
+fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> JoinHandle<()> {
+    thread::Builder::new()
+        .name(format!("unz {name}"))
+        .spawn(f)
+        .expect("starting a worker thread")
+}
+
+/// A thread that does one kind of work over and over while there is some, and
+/// sleeps a round (`worker.tick_s`) when there's none.
+struct Lane {
+    name: String,
+    db: Database,
+    base: Settings,
+    state: Arc<Mutex<WorkerState>>,
+    control: Arc<Control>,
+}
+
+impl Lane {
+    fn new(
+        name: String,
+        db: &Database,
+        base: &Settings,
+        state: &Arc<Mutex<WorkerState>>,
+        control: &Arc<Control>,
+    ) -> Lane {
+        Lane {
+            name,
+            db: db.clone(),
+            base: base.clone(),
+            state: state.clone(),
+            control: control.clone(),
+        }
+    }
+
+    /// `work` does one piece of work and says whether there was any.
+    fn run(self, mut work: impl FnMut(&Connection, &Settings, &mut Vec<String>) -> bool) {
+        let mut conn: Option<Connection> = None;
+        while !self.control.stopped() {
+            let mut errors = Vec::new();
+            let mut busy = false;
+            let ready = step("opening the database", &mut errors, || match conn.take() {
+                Some(c) => Ok(c),
+                None => self.db.connect(),
+            });
+            if let Some(c) = ready {
+                // changes in the app apply right away
+                if let Some(settings) = step("reading the settings", &mut errors, || self.base.with_overrides(&c)) {
+                    busy = work(&c, &settings, &mut errors);
+                }
+                conn = Some(c);
+            }
+            {
+                let mut s = self.state.lock().unwrap();
+                if errors.is_empty() {
+                    s.lane_errors.remove(&self.name);
+                } else {
+                    s.lane_errors.insert(self.name.clone(), errors.join("; "));
+                }
+            }
+            if !busy {
+                let tick = self.base.worker.tick_s.max(0.5);
+                self.control.sleep(Duration::from_secs_f64(tick));
+            }
+        }
+    }
+}
+
+/// The analysis lane's work: the spectrum check and analysis of one library
+/// file, else the sound model on one. False when there's nothing to do.
+fn analyse_one(conn: &Connection, settings: &Settings, errors: &mut Vec<String>) -> bool {
+    if (settings.quality.check_downloads || settings.analysis.enabled)
+        && let Some(path) = step("analysis", errors, || analysis::next_unprocessed(conn, settings)).flatten()
+    {
+        // another lane may have taken it a moment ago: then just look again
+        let Some(_claim) = analysis::claim(&path) else {
+            return true;
+        };
+        let done = step("analysis", errors, || {
+            let done = analysis::process(conn, &path, settings)?;
+            if let Some(a) = &done.analysis
+                && let Err(e) = tagging::write_analysis(conn, settings, &path, a)
+            {
+                log::warn!("could not tag {}: {e:#}", path.display());
+            }
+            if let Some(report) = &done.quality {
+                if report.verdict != quality::Verdict::Ok {
+                    log::info!("{}: {}", path.display(), report.note);
+                }
+                crate::pipeline::grade_file(conn, settings, &path, report)?;
+            }
+            Ok(())
+        });
+        if done.is_none() {
+            // don't stumble over the same file again and again
+            let _ = analysis::mark_failed(conn, &path, errors.last().map_or("failed", |e| e));
+        }
+        return true;
+    }
+    // the sound model, once a file's analysis is through
+    if settings.sound.enabled
+        && let Some(path) = step("the sound model", errors, || crate::sound::next_unheard(conn)).flatten()
+    {
+        let Some(_claim) = analysis::claim(&path) else {
+            return true;
+        };
+        if step("the sound model", errors, || {
+            crate::sound::process(conn, settings, &path)
+        })
+        .is_none()
+        {
+            let _ = crate::sound::mark_unheard(conn, &path);
+        }
+        return true;
+    }
+    false
+}
+
+/// The lookup lane's work: one track's picture and one track's online tags.
+/// `tried` holds the last of each: one that comes straight back (the lookup
+/// failed, e.g. offline) waits a round instead of being asked again at once.
+fn look_up_one(
+    conn: &Connection,
+    settings: &Settings,
+    web: &online::UreqWeb,
+    tried: &mut (Option<i64>, Option<i64>),
+    errors: &mut Vec<String>,
+) -> bool {
+    let mut busy = false;
+    let picture = step("pictures", errors, || crate::artwork::next_without_art(conn)).flatten();
+    if picture.is_some() && picture == tried.0 {
+        tried.0 = None; // again next round
+    } else if let Some(track_id) = picture {
+        tried.0 = Some(track_id);
+        busy = true;
+        if let Some(Err(e)) = step("pictures", errors, || {
+            Ok(crate::artwork::fill(conn, settings, web, track_id))
+        }) {
+            log::info!("picture for track {track_id}: {e:#}");
+        }
+    }
+    if settings.tagging.online {
+        let track = step("tags", errors, || online::next_untagged(conn)).flatten();
+        if track.is_some() && track == tried.1 {
+            tried.1 = None;
+        } else if let Some(track_id) = track {
+            tried.1 = Some(track_id);
+            busy = true;
+            step("tags", errors, || {
+                let outcome = online::tag_track(conn, settings, web, track_id, false)?;
+                for e in &outcome.errors {
+                    log::info!("tagging track {track_id}: {e}");
+                }
+                Ok(())
+            });
+        }
+    }
+    busy
 }
 
 /// Runs one step of the worker's round. An error, or a crash (a panic) anywhere
@@ -364,5 +495,65 @@ mod tests {
         assert_eq!(state.library_files, Some(0));
         drop(worker); // must not wait for the 60 s tick
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    /// How long the worker takes to analyse a folder of music and run the sound
+    /// model on it. Not one of the normal tests: it needs music and the model.
+    ///
+    /// UNZ_BENCH_MUSIC=<folder> UNZ_BENCH_DATA=<folder with models/> [UNZ_BENCH_THREADS=n]
+    /// cargo test --release -p unz-core analysis_pace -- --ignored --nocapture
+    ///
+    /// The analysis writes tags into the files: give it copies.
+    #[test]
+    #[ignore]
+    fn analysis_pace() {
+        let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("set {name}"));
+        let (music, data) = (
+            PathBuf::from(var("UNZ_BENCH_MUSIC")),
+            PathBuf::from(var("UNZ_BENCH_DATA")),
+        );
+        let db_path = data.join("bench.db");
+        for ext in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{ext}", db_path.display()));
+        }
+        let mut settings = Settings {
+            library_dir: music,
+            db_path: db_path.clone(),
+            ..Default::default()
+        };
+        settings.worker.sync_paused = true;
+        settings.worker.downloads_paused = true;
+        settings.worker.tick_s = 1.0;
+        settings.tagging.online = false;
+        settings.tagging.embed_source_art = false;
+        settings.sound.write_genre = false;
+        settings.analysis.threads = std::env::var("UNZ_BENCH_THREADS").map_or(0, |n| n.parse().unwrap());
+        let db = Database::open(&db_path).unwrap();
+        let conn = db.connect().unwrap();
+        let started = Instant::now();
+        let worker = Worker::spawn(db, settings, None);
+        let threads = worker.state().analysis_threads;
+        let count = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        loop {
+            thread::sleep(Duration::from_millis(250));
+            let files = count("SELECT count(*) FROM library_files");
+            let done = count(&format!(
+                "SELECT count(*) FROM file_analysis WHERE error IS NOT NULL OR sound_version >= {}",
+                crate::sound::VERSION
+            ));
+            if files > 0 && done >= files {
+                let secs = started.elapsed().as_secs_f64();
+                println!(
+                    "{threads} analysis threads: {files} files in {secs:.1} s, {:.2} s a file",
+                    secs / files as f64
+                );
+                break;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(1800),
+                "{done} of {files} after 30 min"
+            );
+        }
+        assert!(worker.state().problems().is_none(), "{:?}", worker.state().problems());
     }
 }

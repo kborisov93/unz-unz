@@ -77,16 +77,14 @@ pub fn hear(models: &model::Models, audio: &Mono) -> Result<model::Heard> {
 
 /// The next analyzed file the models haven't heard. Files of tracks first.
 pub fn next_unheard(conn: &Connection) -> Result<Option<PathBuf>> {
-    let path: Option<String> = conn
-        .query_row(
-            "SELECT path FROM file_analysis
-             WHERE error IS NULL AND version > 0 AND (sound_version IS NULL OR sound_version < ?1)
-             ORDER BY analyzed_at DESC LIMIT 1",
-            [VERSION],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(path.map(PathBuf::from))
+    let skip = crate::analysis::claimed_files() as i64; // being worked on by other threads
+    let mut stmt = conn.prepare(
+        "SELECT path FROM file_analysis
+         WHERE error IS NULL AND version > 0 AND (sound_version IS NULL OR sound_version < ?1)
+         ORDER BY analyzed_at DESC LIMIT ?2",
+    )?;
+    let paths = stmt.query_map(rusqlite::params![VERSION, skip + 1], |r| r.get::<_, String>(0))?;
+    crate::analysis::first_unclaimed(paths)
 }
 
 fn to_blob(values: &[f32]) -> Vec<u8> {
