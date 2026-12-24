@@ -14,6 +14,7 @@
 use std::io::{BufRead, Write};
 
 use anyhow::{Context as _, Result, bail};
+use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, ToSql, params_from_iter};
 use serde_json::{Map, Value, json};
@@ -174,7 +175,8 @@ fn tools() -> Value {
                             raw_title, source_url, meta JSON with channel/uploader), candidates (track_id, \
                             username, filename, score, failed), downloads (track_id, state, error), \
                             file_analysis (path, bpm, key, energy, styles), search_log (track_id, query, \
-                            responses, created_at). PRAGMA table_info(name) shows a table's columns.",
+                            responses, created_at). PRAGMA table_info(name) shows a table's columns. \
+                            The app's settings (app_settings) can't be read: they hold passwords.",
             "inputSchema": {"type": "object", "properties": {
                 "sql": {"type": "string"},
                 "limit": {"type": "integer", "description": "At most this many rows (default 200, up to 2000)"},
@@ -232,11 +234,42 @@ fn call(db: &Database, name: &str, args: &Value) -> Result<Value> {
             let sql = args["sql"].as_str().context("sql is missing")?;
             let limit = args["limit"].as_u64().unwrap_or(200).min(2000) as usize;
             let conn = db.connect()?;
-            conn.execute_batch("PRAGMA query_only = ON")?; // reading only, whatever the statement says
+            read_only(&conn)?;
             rows(&conn, sql, &[], limit).map(Value::Array)
         }
         _ => bail!("there is no tool {name}"),
     }
+}
+
+/// Tables the `query` tool may not read. The settings hold the Soulseek
+/// password, slskd's keys and the Discogs token, and what the tool returns goes
+/// to the assistant's servers. `sqlite_dbpage` would show any table's raw pages.
+const PRIVATE_TABLES: &[&str] = &["app_settings", "sqlite_dbpage"];
+
+/// PRAGMAs the `query` tool may run: the ones that describe tables. Others
+/// could change the connection (`query_only = OFF`) or show other files.
+const DESCRIBING_PRAGMAS: &[&str] = &[
+    "table_info",
+    "table_xinfo",
+    "table_list",
+    "index_list",
+    "index_info",
+    "index_xinfo",
+    "foreign_key_list",
+];
+
+/// Sets `conn` up for the `query` tool: it reads, whatever the statement says,
+/// and only the library: not the settings, and no other database file (`ATTACH`).
+fn read_only(conn: &Connection) -> Result<()> {
+    conn.execute_batch("PRAGMA query_only = ON")?;
+    let listed = |list: &[&str], name: &str| list.iter().any(|n| n.eq_ignore_ascii_case(name));
+    conn.authorizer(Some(move |ctx: AuthContext<'_>| match ctx.action {
+        AuthAction::Read { table_name, .. } if listed(PRIVATE_TABLES, table_name) => Authorization::Deny,
+        AuthAction::Attach { .. } | AuthAction::Detach { .. } => Authorization::Deny,
+        AuthAction::Pragma { pragma_name, .. } if !listed(DESCRIBING_PRAGMAS, pragma_name) => Authorization::Deny,
+        _ => Authorization::Allow,
+    }))?;
+    Ok(())
 }
 
 fn id_arg(args: &Value, key: &str) -> Result<i64> {
@@ -596,5 +629,34 @@ mod tests {
         assert!(err, "{message}");
         let (message, err) = call_tool(&db, "get_track", json!({"id": 999}));
         assert!(err && message.as_str().unwrap().contains("no track 999"));
+    }
+
+    #[test]
+    fn query_cannot_read_the_passwords_or_other_files() {
+        let (db, dir) = database();
+        let conn = db.connect().unwrap();
+        crate::config::save(&conn, "soulseek.password", "hunter2".into()).unwrap();
+        let refused = |sql: &str| {
+            let (message, err) = call_tool(&db, "query", json!({ "sql": sql }));
+            assert!(err, "{sql} should be refused, got {message}");
+            assert!(!message.to_string().contains("hunter2"));
+        };
+        refused("SELECT * FROM app_settings");
+        refused("SELECT value FROM app_settings WHERE key LIKE 'soulseek%'");
+        refused("SELECT (SELECT group_concat(value) FROM app_settings) AS v");
+        refused("WITH s AS (SELECT * FROM app_settings) SELECT * FROM s");
+        let other = dir.path().join("other.db").display().to_string().replace('\'', "''");
+        refused(&format!("ATTACH DATABASE '{other}' AS other"));
+        refused("PRAGMA query_only = OFF");
+        // describing the tables still works
+        let (columns, err) = call_tool(&db, "query", json!({"sql": "PRAGMA table_info(tracks)"}));
+        assert!(!err, "{columns}");
+        assert!(columns.as_array().unwrap().iter().any(|c| c["name"] == "artist"));
+        let (tables, err) = call_tool(
+            &db,
+            "query",
+            json!({"sql": "SELECT name FROM sqlite_master WHERE type = 'table'"}),
+        );
+        assert!(!err, "{tables}");
     }
 }

@@ -72,6 +72,70 @@ pub fn asset_name(version: &str, os: &str, arch: &str) -> Result<String> {
     Ok(format!("slskd-{version}-{os_name}-{arch_name}.zip"))
 }
 
+/// The SHA-256 of each file of the slskd version the app uses (the default
+/// `[slskd] version`), as published. Checked against the downloads, so a file
+/// changed after this release of unz-unz never runs. Update with the version.
+const KNOWN_SHA256: &[(&str, &str)] = &[
+    (
+        "slskd-0.26.2-win-x64.zip",
+        "ffe186ecbedce15bf19b6a690c6213c669f34acc793ef53aa92390a5cd9c48f0",
+    ),
+    (
+        "slskd-0.26.2-win-arm64.zip",
+        "9ec6903048fa6484cbda1a428302b326be163a0d901eed17988507e53a39e9cc",
+    ),
+    (
+        "slskd-0.26.2-osx-arm64.zip",
+        "18d3ebf7760cd93296b61f640c87b383b41a142cd445a04a633d3b596313ef85",
+    ),
+    (
+        "slskd-0.26.2-osx-x64.zip",
+        "1df5c0cbe3b44dd6fae78f2461b5dd3353930a3c5b4128a8309d63b6bd435d95",
+    ),
+    (
+        "slskd-0.26.2-linux-x64.zip",
+        "53102e91e0123f62d17627d5e02a24d9dcd08a165e75182c0f1d76d087510f37",
+    ),
+    (
+        "slskd-0.26.2-linux-arm64.zip",
+        "b8acb302df08f7751f2068c779380dec136882adb5af82a081cd0ead8f028a51",
+    ),
+    (
+        "slskd-0.26.2-linux-arm.zip",
+        "3b15a089d8ed207f2d4ba334972becd8ac3594c7bcdfab200bcaee0a0fa6603d",
+    ),
+];
+
+/// The SHA-256 a downloaded slskd file must have: the one built in for the
+/// version we use, else (another `[slskd] version` was chosen) the one GitHub
+/// lists for the file. That only shows the file arrived as it was uploaded.
+fn expected_sha256(version: &str, name: &str) -> Result<String> {
+    if let Some((_, sha)) = KNOWN_SHA256.iter().find(|(file, _)| *file == name) {
+        return Ok((*sha).to_owned());
+    }
+    log::warn!("slskd: no checksum built in for {name}; using the one GitHub lists");
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(30)))
+        .user_agent(crate::tagging::online::USER_AGENT)
+        .build()
+        .into();
+    let release: Value = agent
+        .get(format!(
+            "https://api.github.com/repos/slskd/slskd/releases/tags/{version}"
+        ))
+        .header("Accept", "application/vnd.github+json")
+        .call()
+        .with_context(|| format!("asking GitHub about slskd {version}"))?
+        .body_mut()
+        .read_json()?;
+    release["assets"]
+        .as_array()
+        .and_then(|assets| assets.iter().find(|a| a["name"] == name))
+        .and_then(|asset| asset["digest"].as_str()?.strip_prefix("sha256:"))
+        .map(str::to_owned)
+        .with_context(|| format!("GitHub lists no checksum for {name}, so it can't be checked"))
+}
+
 fn executable(bin_dir: &Path) -> PathBuf {
     bin_dir.join(if cfg!(windows) { "slskd.exe" } else { "slskd" })
 }
@@ -149,6 +213,65 @@ pub fn probe(url: &str, api_key: &str) -> (Probe, Option<Value>) {
     }
 }
 
+/// The slskd we started, and which program started it (the app or `unz run`),
+/// noted in slskd's folder until it's stopped.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Started {
+    slskd: u32,
+    owner: u32,
+}
+
+fn pid_file(s: &Settings) -> PathBuf {
+    s.slskd.app_dir.join("unz-managed.pid")
+}
+
+/// Stops an slskd we started that outlived the program that started it (a
+/// crash, or the app ended from the Task Manager). Left running, it would pass
+/// for someone else's slskd: it accepts our key, so it would be used as it is,
+/// and a new Soulseek password or new shared folders would never reach it.
+///
+/// An slskd whose program still runs (the app while `unz run` starts) is left
+/// alone, and so is anything that isn't slskd (its process id was reused).
+fn stop_leftover(s: &Settings) {
+    let file = pid_file(s);
+    let Some(started) = fs::read(&file)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Started>(&b).ok())
+    else {
+        let _ = fs::remove_file(&file);
+        return;
+    };
+    let mut system = sysinfo::System::new();
+    let (slskd, owner) = (
+        sysinfo::Pid::from_u32(started.slskd),
+        sysinfo::Pid::from_u32(started.owner),
+    );
+    system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[slskd, owner]), true);
+    if system.process(owner).is_some() {
+        return; // its program is still running and stops it itself
+    }
+    if let Some(process) = system.process(slskd).filter(|p| is_slskd(p.name(), p.exe())) {
+        log::info!(
+            "slskd: stopping the one left running last time (process {})",
+            started.slskd
+        );
+        if process.kill() {
+            process.wait();
+        }
+    }
+    let _ = fs::remove_file(&file);
+}
+
+/// Is this process one of the slskd programs we download?
+fn is_slskd(name: &std::ffi::OsStr, exe: Option<&Path>) -> bool {
+    let ours = || {
+        let root = dunce::canonicalize(BIN_ROOT).ok()?;
+        Some(dunce::canonicalize(exe?).ok()?.starts_with(root))
+    };
+    // the program file can be unknown (not allowed to look); the name then decides
+    ours().unwrap_or_else(|| name.to_string_lossy().to_lowercase().starts_with("slskd"))
+}
+
 /// A random text for passwords and keys: 32 hex digits from the system's secure random source.
 fn random_token() -> String {
     uuid::Uuid::new_v4().simple().to_string()
@@ -214,6 +337,7 @@ impl SlskdManager {
 
     fn run_inner(&self) -> Result<()> {
         let s = self.settings()?;
+        stop_leftover(&s);
         if s.slskd.mode != SlskdMode::Managed {
             match probe(&s.slskd.url, &s.slskd.api_key).0 {
                 Probe::Ok => {
@@ -255,6 +379,9 @@ impl SlskdManager {
         if let Some(mut child) = self.child.lock().unwrap().take() {
             let _ = child.kill();
             let _ = child.wait();
+            if let Ok(s) = self.settings() {
+                let _ = fs::remove_file(pid_file(&s));
+            }
             if self.state().status != Status::External {
                 self.set(Status::Stopped, "");
             }
@@ -300,6 +427,11 @@ impl SlskdManager {
         let part = root.join(format!("{name}.part"));
         self.download(&format!("{RELEASES}/{version}/{name}"), &part)
             .with_context(|| format!("could not download {name}"))?;
+        let checked = expected_sha256(version, &name).and_then(|sha| crate::check_download(&part, &sha));
+        if let Err(e) = checked {
+            let _ = fs::remove_file(&part);
+            return Err(e.context(format!("{name} was not installed")));
+        }
 
         // unpack next to the final folder, then rename: a half-unpacked slskd is never used
         let tmp = root.join(format!("{name}.tmp"));
@@ -374,6 +506,13 @@ impl SlskdManager {
             .stderr(log_file)
             .spawn()
             .with_context(|| format!("starting {}", exe.display()))?;
+        let started = Started {
+            slskd: child.id(),
+            owner: std::process::id(),
+        };
+        if let Err(e) = fs::write(pid_file(s), serde_json::to_vec(&started)?) {
+            log::warn!("slskd: could not note its process id: {e}");
+        }
         self.set(Status::Starting, "starting the Soulseek client");
         Ok(child)
     }
@@ -455,6 +594,39 @@ mod tests {
         assert!(asset_name("0.26.2", "freebsd", "x86_64").is_err());
     }
 
+    #[test]
+    fn every_download_of_the_default_version_has_a_checksum() {
+        let version = Settings::default().slskd.version;
+        for (os, arch) in [
+            ("windows", "x86_64"),
+            ("windows", "aarch64"),
+            ("macos", "aarch64"),
+            ("macos", "x86_64"),
+            ("linux", "x86_64"),
+            ("linux", "aarch64"),
+            ("linux", "arm"),
+        ] {
+            let name = asset_name(&version, os, arch).unwrap();
+            assert!(
+                KNOWN_SHA256.iter().any(|(file, sha)| *file == name && sha.len() == 64),
+                "no checksum for {name}: update KNOWN_SHA256 with [slskd] version"
+            );
+        }
+    }
+
+    #[test]
+    fn a_download_that_does_not_match_is_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("x.zip");
+        fs::write(&file, b"hello").unwrap();
+        // sha256("hello")
+        let right = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+        crate::check_download(&file, &right.to_uppercase()).unwrap();
+        assert!(file.exists());
+        assert!(crate::check_download(&file, &right.replace('2', "3")).is_err());
+        assert!(!file.exists());
+    }
+
     fn env_shared(s: &Settings) -> Vec<String> {
         let env = process_env(s);
         env["SLSKD_SHARED_DIR"]
@@ -481,6 +653,87 @@ mod tests {
         s.soulseek.shared_dirs = vec!["/music/new".into(), "/old/collection".into()];
         assert_eq!(env_shared(&s), ["/music/new", "/old/collection"]);
         assert_eq!(http_port("http://127.0.0.1"), 5030);
+    }
+
+    /// A process that runs until it's stopped, called `name`. A link, not a copy:
+    /// a program just written can't start while other tests start processes
+    /// ("text file busy"), and the process is named after the link.
+    #[cfg(unix)]
+    fn long_running(dir: &Path, name: &str) -> Child {
+        let program = dir.join(name);
+        std::os::unix::fs::symlink("/bin/sleep", &program).unwrap();
+        std::process::Command::new(&program).arg("600").spawn().unwrap()
+    }
+
+    /// The id of a program that has already ended.
+    #[cfg(unix)]
+    fn ended() -> u32 {
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        child.wait().unwrap();
+        child.id()
+    }
+
+    #[cfg(unix)]
+    fn note(s: &Settings, slskd: &Child, owner: u32) {
+        let started = Started {
+            slskd: slskd.id(),
+            owner,
+        };
+        fs::write(pid_file(s), serde_json::to_vec(&started).unwrap()).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn still_running(child: &mut Child) -> bool {
+        child.try_wait().unwrap().is_none()
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn an_slskd_left_running_by_a_crash_is_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Settings::default();
+        s.slskd.app_dir = dir.path().to_path_buf();
+        let mut slskd = long_running(dir.path(), "slskd");
+        note(&s, &slskd, ended());
+        stop_leftover(&s);
+        // stopped: it was killed, or already collected by the wait after the kill
+        // (here it is this test's child; a real leftover isn't anyone's)
+        const NO_CHILD: i32 = 10; // ECHILD
+        match slskd.wait() {
+            Ok(status) => assert!(!status.success(), "slskd should have been stopped"),
+            Err(e) => assert_eq!(e.raw_os_error(), Some(NO_CHILD), "{e}"),
+        }
+        assert!(!pid_file(&s).exists());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn an_slskd_whose_program_still_runs_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Settings::default();
+        s.slskd.app_dir = dir.path().to_path_buf();
+        let mut slskd = long_running(dir.path(), "slskd");
+        note(&s, &slskd, std::process::id()); // e.g. the app, while `unz run` starts
+        stop_leftover(&s);
+        assert!(still_running(&mut slskd));
+        assert!(pid_file(&s).exists(), "it's still that program's to stop");
+        slskd.kill().unwrap();
+        slskd.wait().unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_reused_process_id_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Settings::default();
+        s.slskd.app_dir = dir.path().to_path_buf();
+        let mut other = long_running(dir.path(), "something-else");
+        note(&s, &other, ended());
+        stop_leftover(&s);
+        assert!(still_running(&mut other));
+        assert!(!pid_file(&s).exists());
+        other.kill().unwrap();
+        other.wait().unwrap();
     }
 
     #[test]

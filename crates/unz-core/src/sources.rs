@@ -44,7 +44,15 @@ pub trait Fetcher {
 }
 
 /// Which kind of source a link is.
+///
+/// Only web links (and Spotify's `spotify:` ones): a link goes to yt-dlp, so
+/// text like `--exec=... ://youtube.com` must not pass for one.
 pub fn detect_kind(url: &str) -> Result<SourceKind> {
+    let scheme = url.split_once("://").map(|(scheme, _)| scheme.to_ascii_lowercase());
+    let web = matches!(scheme.as_deref(), Some("http" | "https") | None);
+    if !web || url.starts_with('-') || url.contains(char::is_whitespace) {
+        bail!("{url} is not a web link (it should start with https://)");
+    }
     let host = url
         .split("://")
         .nth(1)
@@ -132,6 +140,17 @@ impl YtDlp {
         std::fs::create_dir_all(BIN_DIR)?;
         let part = own.with_extension("part");
         download(&format!("{YT_DLP_RELEASES}/{asset}"), &part).context("could not download yt-dlp")?;
+        // the release lists each file's checksum; its own updates (`-U`) check themselves
+        let sums = std::env::temp_dir().join(format!("unz-yt-dlp-sums-{}", std::process::id()));
+        let checked = download(&format!("{YT_DLP_RELEASES}/SHA2-256SUMS"), &sums)
+            .and_then(|()| Ok(std::fs::read_to_string(&sums)?))
+            .and_then(|text| published_sha256(&text, asset).context("the release lists no checksum for it"))
+            .and_then(|sha| crate::check_download(&part, &sha));
+        let _ = std::fs::remove_file(&sums);
+        if let Err(e) = checked {
+            let _ = std::fs::remove_file(&part);
+            return Err(e.context("yt-dlp could not be checked, so it was not installed"));
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -168,11 +187,13 @@ impl YtDlp {
         }
     }
 
-    /// Runs yt-dlp with `args` and parses the JSON it prints.
-    fn json(&self, args: &[&str]) -> Result<Value> {
+    /// Runs yt-dlp with `options` on `url` and parses the JSON it prints. The
+    /// link comes after `--`, so it's never read as an option.
+    fn json(&self, options: &[&str], url: &str) -> Result<Value> {
         let out = crate::command(&self.program)
             .args(["--dump-single-json", "--skip-download", "--quiet", "--no-warnings"])
-            .args(args)
+            .args(options)
+            .args(["--", url])
             .output()
             .with_context(|| format!("running {}", self.program.display()))?;
         if !out.status.success() && out.stdout.is_empty() {
@@ -185,7 +206,7 @@ impl YtDlp {
 
     /// A flat listing: a playlist's entries (id, url, title, sometimes more), or a single item.
     pub fn list(&self, url: &str) -> Result<Value> {
-        self.json(&["--flat-playlist", "--ignore-errors", url])
+        self.json(&["--flat-playlist", "--ignore-errors"], url)
             .with_context(|| format!("could not read {url}"))
     }
 
@@ -197,7 +218,7 @@ impl YtDlp {
             thread::scope(|scope| {
                 let handles: Vec<_> = chunk
                     .iter()
-                    .map(|url| scope.spawn(move || (url.clone(), self.json(&["--no-playlist", url]))))
+                    .map(|url| scope.spawn(move || (url.clone(), self.json(&["--no-playlist"], url))))
                     .collect();
                 for handle in handles {
                     let (url, result) = handle.join().expect("a resolve thread panicked");
@@ -390,6 +411,14 @@ pub fn soundcloud_items(info: &Value, known: &HashSet<String>, full: &HashMap<St
     }
 }
 
+/// The checksum of `file` in a list like yt-dlp's SHA2-256SUMS ("<hex>  <file>" lines).
+fn published_sha256(list: &str, file: &str) -> Option<String> {
+    list.lines().find_map(|line| {
+        let (sha, name) = line.split_once(char::is_whitespace)?;
+        (name.trim().trim_start_matches('*') == file).then(|| sha.to_owned())
+    })
+}
+
 /// Downloads `url` to `dest` (programs, so up to 200 MB).
 fn download(url: &str, dest: &Path) -> Result<()> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -409,6 +438,14 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn finds_a_file_in_a_checksum_list() {
+        let list = "4ecf  yt-dlp.exe\n57fb  yt-dlp_linux\n13bf  yt-dlp_linux_aarch64\n1f58 *yt-dlp_macos\n";
+        assert_eq!(published_sha256(list, "yt-dlp_linux").as_deref(), Some("57fb"));
+        assert_eq!(published_sha256(list, "yt-dlp_macos").as_deref(), Some("1f58"));
+        assert_eq!(published_sha256(list, "yt-dlp"), None);
+    }
 
     #[test]
     fn kinds_from_links() {
@@ -435,6 +472,16 @@ mod tests {
         );
         assert!(detect_kind("https://notbandcamp.com/x").is_err());
         assert!(detect_kind("https://example.com/youtube.com").is_err());
+        // what goes to yt-dlp must be a link, not an option
+        assert!(detect_kind("--exec=calc ://youtube.com/x").is_err());
+        assert!(detect_kind("file://youtube.com/x").is_err());
+        assert!(detect_kind("-youtube.com/x").is_err());
+        assert!(detect_kind("https://youtube.com/x --exec=calc").is_err());
+        assert_eq!(
+            detect_kind("youtube.com/playlist?list=PL1").unwrap(),
+            SourceKind::Youtube
+        );
+        assert_eq!(detect_kind("spotify:playlist:x").unwrap(), SourceKind::Spotify);
     }
 
     #[test]

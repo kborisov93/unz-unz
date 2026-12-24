@@ -32,11 +32,19 @@ pub fn remote_parts(remote_filename: &str) -> (String, String) {
 
 /// Where slskd saved a download: `<downloads>/<remote parent folder>/<file name>`,
 /// else the newest file with that name anywhere below (preferring the right size).
+///
+/// The peer chose those names, so they're used only as plain names: a `..` or a
+/// drive (`C:`) would point outside the downloads folder.
 pub fn find_download(downloads_dir: &Path, remote_filename: &str, size: Option<u64>) -> Option<PathBuf> {
     let (parent, name) = remote_parts(remote_filename);
-    let direct = downloads_dir.join(&parent).join(&name);
-    if direct.is_file() {
-        return Some(direct);
+    if !plain_name(&name) {
+        return None;
+    }
+    if plain_name(&parent) {
+        let direct = downloads_dir.join(&parent).join(&name);
+        if direct.is_file() {
+            return Some(direct);
+        }
     }
     let mut matches = Vec::new();
     find_named(downloads_dir, &name, &mut matches);
@@ -50,6 +58,12 @@ pub fn find_download(downloads_dir: &Path, remote_filename: &str, size: Option<u
         .into_iter()
         .max_by_key(|(_, _, modified)| *modified)
         .map(|(path, _, _)| path)
+}
+
+/// One ordinary file or folder name: not empty, `.`, `..`, a drive or a root.
+fn plain_name(name: &str) -> bool {
+    let mut parts = Path::new(name).components();
+    matches!(parts.next(), Some(std::path::Component::Normal(_))) && parts.next().is_none()
 }
 
 /// Every file called `name` below `dir`, with its size and modification time.
@@ -334,6 +348,21 @@ mod tests {
             Some(other)
         );
         assert_eq!(find_download(dir.path(), "@@a\\nothing.flac", None), None);
+    }
+
+    #[test]
+    fn a_peers_folder_names_never_lead_out_of_the_downloads() {
+        let root = tempfile::tempdir().unwrap();
+        let downloads = root.path().join("downloads");
+        fs::create_dir_all(&downloads).unwrap();
+        testutil::write(&root.path().join("secret.flac"), b"not a download");
+        assert_eq!(find_download(&downloads, "@@a\\..\\secret.flac", None), None);
+        assert_eq!(find_download(&downloads, "@@a\\Music\\..", None), None);
+        assert_eq!(find_download(&downloads, "@@a\\Music\\.", None), None);
+        // a file at the top of the downloads is still found
+        let top = testutil::write(&downloads.join("x.flac"), b"1");
+        assert_eq!(find_download(&downloads, "x.flac", None), Some(top));
+        assert!(plain_name("Album (2004)") && !plain_name("") && !plain_name(".."));
     }
 
     fn info() -> TagInfo<'static> {

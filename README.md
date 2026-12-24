@@ -53,6 +53,9 @@ On first use, the app downloads two programs into `data/`:
 - the Soulseek client slskd (about 55 MB), which it runs in the background, reachable only from this computer;
 - [yt-dlp](https://github.com/yt-dlp/yt-dlp) (about 35 MB), which reads YouTube and SoundCloud lists and updates itself weekly.
 
+Both are checked against their published SHA-256 before they're used (slskd's are built into
+the app), and a file that doesn't match is deleted.
+
 If your firewall asks whether slskd may accept connections, allow it.
 
 Closing the window stops everything, including the slskd it started.
@@ -236,7 +239,8 @@ The tools:
   not) and `get_track`, to look;
 - `edit_tracks`, `search_again`, `ignore_tracks` and `fix_channel_artists`, to fix tracks;
 - `list_sources`, `add_source` and `set_source_enabled`, for sources;
-- `query`, for read-only SQL on anything else.
+- `query`, for read-only SQL on anything else. It can't read the app's settings, which hold
+  your Soulseek password and keys, or any other database file.
 
 ## How tracks move
 

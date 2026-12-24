@@ -36,6 +36,25 @@ mod testutil;
 pub mod update;
 pub mod worker;
 
+/// Checks a downloaded file against the SHA-256 it should have (hex, any case);
+/// a file that doesn't match is deleted. For the helper programs the app
+/// downloads itself (slskd, yt-dlp): a program that isn't the published one
+/// must never run.
+pub fn check_download(file: &std::path::Path, expected: &str) -> anyhow::Result<()> {
+    use sha2::Digest as _;
+    let mut hasher = sha2::Sha256::new();
+    std::io::copy(&mut std::fs::File::open(file)?, &mut hasher)?;
+    let actual = format!("{:x}", hasher.finalize());
+    if !actual.eq_ignore_ascii_case(expected.trim()) {
+        let _ = std::fs::remove_file(file);
+        anyhow::bail!(
+            "{} isn't the published file (its checksum doesn't match); it was deleted",
+            file.display()
+        );
+    }
+    Ok(())
+}
+
 /// A `Command` for a helper program (yt-dlp, slskd). On Windows it runs without
 /// a console window: the app has none, so Windows would open one for each
 /// program it starts, a black window flashing up with every sync.
