@@ -17,6 +17,7 @@ use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
+use std::time::Instant;
 
 use anyhow::Result;
 use unz_core::decode::{Decoder, Resampler};
@@ -39,6 +40,9 @@ struct Queue {
     /// Seconds between handing audio to the output and hearing it (the sound
     /// server's buffer and the sound card), measured while playing.
     delay_secs: f64,
+    /// When `delay_secs` was right, if it's measured for every chunk: it gets
+    /// shorter from then on, as the chunk is played.
+    delay_at: Option<Instant>,
     /// A seek the decoder hasn't done yet.
     seek_to: Option<f64>,
     /// The decoder reached the end of the file.
@@ -171,7 +175,12 @@ impl Player {
                     let handed = q.played_frames as f64 / q.rate as f64;
                     // what's been heard lags what's been handed over; when paused,
                     // what was handed over plays out, so no lag to take off
-                    let delay = if q.paused { 0.0 } else { q.delay_secs.min(handed) };
+                    let since = q.delay_at.map_or(0.0, |at| at.elapsed().as_secs_f64());
+                    let delay = if q.paused {
+                        0.0
+                    } else {
+                        (q.delay_secs - since).clamp(0.0, handed)
+                    };
                     q.base_secs + handed - delay
                 }
                 None => 0.0,
@@ -395,6 +404,7 @@ mod output {
 #[cfg(not(target_os = "linux"))]
 mod output {
     use std::sync::Arc;
+    use std::time::Instant;
 
     use anyhow::{Context as _, Result, anyhow};
     use cpal::traits::{DeviceTrait as _, HostTrait as _, StreamTrait as _};
@@ -423,10 +433,18 @@ mod output {
             let stream = device
                 .build_output_stream(
                     config,
-                    move |out: &mut [f32], _| {
+                    move |out: &mut [f32], info| {
                         let frames = out.len() / device_channels.max(1);
                         stereo.resize(frames * CHANNELS, 0.0f32);
+                        // how long until this chunk's first sample is heard, and its last
+                        let time = info.timestamp();
+                        let first = time.playback.saturating_duration_since(time.callback).as_secs_f64();
                         shared.fill(&mut stereo);
+                        {
+                            let mut q = shared.queue.lock().unwrap();
+                            q.delay_secs = first.min(1.0) + frames as f64 / rate.max(1) as f64;
+                            q.delay_at = Some(Instant::now());
+                        }
                         for (frame, pair) in out.chunks_mut(device_channels.max(1)).zip(stereo.chunks(CHANNELS)) {
                             for (i, slot) in frame.iter_mut().enumerate() {
                                 *slot = if i < CHANNELS { pair[i] } else { 0.0 };
@@ -521,6 +539,29 @@ mod tests {
         assert!((player.position() - 0.5).abs() < 0.05, "ended at {}", player.position());
         player.stop();
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_position_runs_on_between_two_chunks() {
+        let shared = Arc::new(Shared::default());
+        {
+            let mut q = shared.queue.lock().unwrap();
+            q.rate = 1000;
+            q.samples.extend(std::iter::repeat_n(0.0f32, 4000));
+        }
+        let mut player = Player::default();
+        player.shared = Some(shared.clone());
+        shared.fill(&mut [0.0; 2000]); // a second is handed over...
+        {
+            let mut q = shared.queue.lock().unwrap();
+            q.delay_secs = 0.6;
+            q.delay_at = Some(Instant::now() - std::time::Duration::from_millis(200));
+        }
+        // ...and 0.2 s ago, its end was 0.6 s away
+        assert!((player.position() - 0.6).abs() < 0.05, "at {}", player.position());
+        let long_ago = Instant::now().checked_sub(std::time::Duration::from_secs(5));
+        shared.queue.lock().unwrap().delay_at = long_ago;
+        assert_eq!(player.position(), 1.0, "not past what was handed over");
     }
 
     #[test]

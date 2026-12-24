@@ -26,7 +26,7 @@ unz-unz started as a Python program with a web dashboard. It is now a Rust deskt
   lossless file or "320" MP3 with an MP3's sharp cutoff is a fake; it's deleted and the next
   candidate is tried (or only marked, by setting). Library files are checked in the background.
   Spectrograms on the track page; `unz check`.
-- [x] **Analysis** (`analysis/`, pure Rust on realfft): tempo and a constant beat grid with the
+- [x] **Analysis** (`analysis/`, pure Rust on realfft): tempo and a beat grid (straight, or bending) with the
   downbeat, key (Camelot / musical / Open Key), energy 1-10 and loudness, a 3-band waveform, and
   cue points at phrase changes (hot cues for start, drop and mix-out, memory cues, an 8-bar intro
   loop). `unz analyze --compare` measures it against existing tags.
@@ -66,14 +66,8 @@ unz-unz started as a Python program with a web dashboard. It is now a Rust deskt
 - **A real stick in a real player.** Everything is checked by reading it back with two libraries
   (rbox, pyrekordbox), not yet on a CDJ. Things to look at there: the colour waveforms, cue
   positions on MP3s (players count MP3 frames differently), and the OneLibrary cue rows.
-- **Beat grids that sit on the kick.** The tempo matches Rekordbox's on 40 of 40 tracks, but the
-  grid's position is within 25 ms on only a quarter of them, and about one in six is half a beat
-  off (an offbeat bassline pulls it). Folding the onsets over the beat and asking for bass *and*
-  a click together helps a little; it needs a better idea, measured against a Rekordbox export.
 - **Better keys.** 44% exact on a test library; most misses are a Camelot neighbour. Try a
   harmonic-sum chromagram and an EDM-trained profile set.
-- **Tempo changes.** The grid is constant; live recordings and old disco drift. Detect drift and
-  write a beat grid that follows it.
 - **Playlists by metadata**: smart playlists from what the sources and tags say (genre, label, release year,
   date added, source), on top of the per-source playlists, also on the stick.
 - **Previews before download**: a few seconds of a candidate file from the peer, to judge near misses by ear.

@@ -980,10 +980,13 @@ fn analyze(db: &Database, s: &Settings, files: Vec<PathBuf>, compare: bool) -> R
             match analysis::analyze_file(path, &s.analysis) {
                 Ok(a) => rows.push(vec![
                     name,
-                    a.bpm.map_or("-".into(), |b| format!("{b:.2}")),
+                    a.bpm().map_or("-".into(), |b| format!("{b:.2}")),
                     key(a.key),
                     a.energy.to_string(),
-                    a.grid_offset_s.map_or("-".into(), |g| format!("{g:.3}s")),
+                    a.grid.as_ref().map_or("-".into(), |g| {
+                        let bends = if g.bends.is_empty() { "" } else { ", bending" };
+                        format!("{:.3}s{bends}", g.downbeat_s)
+                    }),
                     a.cues
                         .iter()
                         .map(|c| match c.hot_letter() {
@@ -1012,7 +1015,7 @@ fn analyze(db: &Database, s: &Settings, files: Vec<PathBuf>, compare: bool) -> R
         match result.analysis {
             Some(a) => println!(
                 "{name}: {} BPM, {}, energy {}",
-                a.bpm.map_or("-".into(), |b| format!("{b:.2}")),
+                a.bpm().map_or("-".into(), |b| format!("{b:.2}")),
                 key(a.key),
                 a.energy
             ),

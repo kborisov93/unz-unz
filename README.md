@@ -155,7 +155,8 @@ The pages:
 The player at the bottom keeps playing while you move between pages (▶ in the track list). It
 has two sizes (the ⤢ button): **Mini**, one line with a seek bar, and **Deck**, like a CDJ's
 screen: the picture, BPM, key and file, a few bars around the playhead with the beat grid and cues,
-and the whole track below; click either waveform to jump there.
+and the whole track below; click either waveform to jump there, and turn the mouse wheel on the
+upper one to zoom.
 
 ## The command line
 
@@ -273,10 +274,14 @@ a failed download moves on to the next candidate; with none left the track backs
   (`prefer_real_lossless`). The analysis runs right after each download. `unz check [FILES]`
   checks from the command line.
 - **Analysis** (`crates/unz-core/src/analysis/`): the worker analyzes every library file in the
-  background (about 1 s each): tempo and beat grid, key (Camelot, musical or Open Key), energy 1-10,
+  background (a few seconds each): tempo and beat grid, key (Camelot, musical or Open Key), energy 1-10,
   a 3-band waveform, and cue points at phrase changes (hot cue A start, B drop, C mix out, plus memory
   cues and an 8-bar intro loop). The track page shows it all; `unz analyze --compare` checks the
-  results against BPM/key tags your files already have. On a test library BPM matched 87% (plus 5%
+  results against BPM/key tags your files already have. The beat grid comes from a small neural network,
+  [Beat This!](https://github.com/CPJKU/beat_this) (JKU Linz), which hears where the beats and the "1"
+  are, and from the attacks of the drums, which place it to a few milliseconds. It's straight for music with
+  one tempo and bends with vinyl rips and live drummers. On 240 tracks its lines were within 5 ms of the
+  hits along 94% of each track (Rekordbox's: 35% on the 120 compared). On a test library BPM matched 87% (plus 5%
   at half/double tempo); keys matched 44% exactly and most others were a Camelot neighbour.
 - **Tags** (`crates/unz-core/src/tagging/`): the worker writes BPM, key (in your notation) and
   energy into each downloaded file, then looks the track up on MusicBrainz (album, album artist,
@@ -346,4 +351,6 @@ the earlier Python version.
 GPL-3.0-or-later (see `LICENSE`). The Rekordbox export uses [rbox](https://github.com/dylanljones/rbox),
 which is GPL-3.0. The sound models ([Essentia](https://essentia.upf.edu/models.html)'s
 Discogs-EffNet and voice/instrumental) aren't part of this repository; the app downloads them
-on first use. They are licensed CC BY-NC-SA 4.0: free for personal, non-commercial use.
+on first use. They are licensed CC BY-NC-SA 4.0: free for personal, non-commercial use. The beat
+model, [Beat This!](https://github.com/CPJKU/beat_this), is built in; its licence is MIT
+(`crates/unz-core/src/analysis/model/LICENSE-beat_this`).

@@ -24,12 +24,17 @@ const HOP: usize = 256;
 pub const PATCH: usize = 128;
 pub const PATCH_HOP: usize = 62;
 
-/// To 16 kHz by straight-line interpolation between neighbouring samples.
+/// To 16 kHz.
 pub fn to_16k(audio: &Mono) -> Vec<f32> {
-    if audio.rate == RATE {
+    resampled(audio, RATE)
+}
+
+/// To another sample rate by straight-line interpolation between neighbouring samples.
+pub(crate) fn resampled(audio: &Mono, rate: u32) -> Vec<f32> {
+    if audio.rate == rate {
         return audio.samples.clone();
     }
-    let step = audio.rate as f64 / RATE as f64;
+    let step = audio.rate as f64 / rate as f64;
     let n = (audio.samples.len() as f64 / step) as usize;
     let s = &audio.samples;
     (0..n)
@@ -44,7 +49,7 @@ pub fn to_16k(audio: &Mono) -> Vec<f32> {
         .collect()
 }
 
-fn hz_to_mel(f: f64) -> f64 {
+pub(crate) fn hz_to_mel(f: f64) -> f64 {
     let (f_sp, min_log_hz) = (200.0 / 3.0, 1000.0);
     let logstep = 6.4f64.ln() / 27.0;
     if f < min_log_hz {
@@ -54,7 +59,7 @@ fn hz_to_mel(f: f64) -> f64 {
     }
 }
 
-fn mel_to_hz(m: f64) -> f64 {
+pub(crate) fn mel_to_hz(m: f64) -> f64 {
     let (f_sp, min_log_hz) = (200.0 / 3.0, 1000.0);
     let min_log_mel = min_log_hz / f_sp;
     let logstep = 6.4f64.ln() / 27.0;

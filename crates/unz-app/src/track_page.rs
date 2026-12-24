@@ -20,7 +20,7 @@ use unz_core::tagging::{self, Field, TagState, clean, online};
 
 use crate::cover::{CoverState, cover};
 use crate::data::{AppData, ago, duration, local_time, quality_chip, size, status_chip};
-use crate::player::{OpenTrack, PlayerBar};
+use crate::player::{OpenTrack, PlayState, PlayerBar};
 use crate::waveform_view::{WaveData, WaveView};
 
 /// Asks the workspace to go back to the page you came from (or to close the
@@ -84,6 +84,8 @@ impl TrackPage {
         // the database changed (a download moved on...): read this track again
         let subscriptions = vec![
             // read the track again only when its row changed, not on every refresh
+            // its covers show whether they play
+            cx.subscribe(&player, |_, _, _: &PlayState, cx| cx.notify()),
             cx.observe(&data, |this, _, cx| {
                 let row = this.track_id.and_then(|id| {
                     let snapshot = this.data.read(cx).snapshot();

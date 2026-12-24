@@ -125,15 +125,18 @@ pub fn render(export: &Export) -> Result<Vec<u8>> {
             ("Mix", String::new()),
         ];
         w.write_event(Event::Start(element("TRACK", &attributes)))?;
-        if let (Some((first, number, _)), Some(bpm)) = (t.grid(), t.bpm) {
-            // one tempo marker: a steady grid from the first beat on
+        // one tempo marker for a steady grid, from the first beat on; when it bends,
+        // one more for every bar
+        let bends = t.grid.as_ref().is_some_and(|g| !g.bends.is_empty());
+        let beats = t.beats().into_iter().enumerate();
+        for (_, beat) in beats.filter(|(i, b)| *i == 0 || (bends && b.number == 1)) {
             w.write_event(Event::Empty(element(
                 "TEMPO",
                 &[
-                    ("Inizio", format!("{first:.3}")),
-                    ("Bpm", format!("{bpm:.2}")),
+                    ("Inizio", format!("{:.3}", beat.time_s)),
+                    ("Bpm", format!("{:.2}", beat.bpm)),
                     ("Metro", "4/4".into()),
-                    ("Battito", number.to_string()),
+                    ("Battito", beat.number.to_string()),
                 ],
             )))?;
         }

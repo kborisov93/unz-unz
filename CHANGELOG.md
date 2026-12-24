@@ -6,7 +6,19 @@ downloads update themselves.
 
 ## 0.1.4 (not released yet)
 
+### New
+- **A beat grid that sits on the beat.** It's found in a new way: a small neural network
+  hears where the beats and the "1" of the bar are, and the attacks of the drums place the
+  lines to a few milliseconds. For vinyl rips and live drummers, the grid follows the music
+  when it speeds up or slows down. Your library is analysed again in the background, which
+  takes a while; cue points move to the new grid.
+- **The player's waveform scrolls smoothly**, in step with the screen and, on Windows, with
+  what you hear. Turn the mouse wheel on it to zoom.
+
 ### Fixed
+- **Grids, cues and waveforms of many MP3s were 26 ms early in Rekordbox and on CDJs**
+  (files made by the LAME encoder, which is most of them). Export your USB sticks again
+  once the new analysis is done.
 - **Opening the app without internet emptied your YouTube and SoundCloud sources** until
   the next good sync. A list that can't be read is now an error and changes nothing, and
   it's tried again after 10 minutes instead of 6 hours.

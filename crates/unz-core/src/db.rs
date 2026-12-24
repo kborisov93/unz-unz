@@ -100,6 +100,8 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("file_analysis", "styles", "TEXT"),
     ("file_analysis", "voice", "FLOAT"),
     ("file_analysis", "embedding", "BLOB"),
+    // of a beat grid that isn't straight: the time of every bar (see `analysis::grid`)
+    ("file_analysis", "grid_bends", "TEXT"),
 ];
 
 fn add_missing_columns(conn: &Connection) -> Result<()> {

@@ -21,7 +21,7 @@ use unz_core::store::{self, TrackRow};
 use crate::audio::Player;
 use crate::cover::{CoverState, cover};
 use crate::data::{AppData, quality_chip};
-use crate::waveform_view::{Seek, WaveData, WaveView};
+use crate::waveform_view::{Seek, WaveData, WaveView, Zoom};
 
 /// Asks the workspace to show a track's page (a click on the title).
 pub struct OpenTrack(pub i64);
@@ -44,10 +44,41 @@ impl View {
     }
 }
 
-/// Bars shown either side of the playhead in the deck's zoomed waveform.
+/// Bars shown either side of the playhead in the deck's zoomed waveform, at first
+/// and at most and least (the mouse wheel changes it).
 const ZOOM_BARS: f64 = 4.0;
-/// Seconds either side when the tempo isn't known.
-const ZOOM_SECONDS: f64 = 8.0;
+const ZOOM_RANGE: (f64, f64) = (0.5, 16.0);
+/// Seconds in a bar when the tempo isn't known.
+const BAR_SECONDS: f64 = 2.0;
+
+/// Where the music is, as a clock that runs by itself. See `PlayerBar::position`.
+#[derive(Debug, Clone, Copy)]
+struct Clock {
+    shown: f64,
+    /// Seconds it has run since it was set.
+    ran: f64,
+}
+
+impl Clock {
+    /// `dt` seconds later, when the player says it's at `reported`.
+    fn tick(self, dt: f64, reported: f64) -> Clock {
+        let shown = self.shown + dt;
+        let off = reported - shown;
+        if off.abs() > 0.25 {
+            return Clock {
+                shown: reported,
+                ran: 0.0,
+            };
+        }
+        // Drawn towards the player's answer: quickly at first, then so gently that
+        // the steps in the answer don't show.
+        let slowly = (self.ran + dt).clamp(0.2, 3.0);
+        Clock {
+            shown: shown + off * (1.0 - (-dt / slowly).exp()),
+            ran: self.ran + dt,
+        }
+    }
+}
 
 pub struct PlayerBar {
     data: Entity<AppData>,
@@ -64,8 +95,10 @@ pub struct PlayerBar {
     wave: WaveData,
     /// What covers last showed, to tell them when it changes.
     shown_state: Option<(i64, bool)>,
-    /// The position shown, as a clock: where it was and when. See `position`.
-    clock: Option<(f64, Instant)>,
+    /// The position shown, and when. See `position`.
+    clock: Option<(Clock, Instant)>,
+    /// Bars either side of the playhead in the zoomed waveform.
+    zoom_bars: f64,
     _tick: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -80,6 +113,7 @@ impl PlayerBar {
             SliderEvent::Change(_) => this.dragging = true,
             SliderEvent::Release(value) => {
                 this.dragging = false;
+                this.clock = None;
                 if let Some(length) = this.length() {
                     this.player.seek(value.start() as f64 * length);
                 }
@@ -100,6 +134,7 @@ impl PlayerBar {
             view,
             wave: WaveData::default(),
             clock: None,
+            zoom_bars: ZOOM_BARS,
             shown_state: None,
             _tick: None,
             _subscriptions: vec![subscription],
@@ -125,12 +160,12 @@ impl PlayerBar {
         }
         self.read_wave(path, track_id, cx);
         self.tell_covers(cx);
-        // move the seek bar and the playhead along with the music: smoothly
-        // when the deck's zoomed waveform scrolls, else four times a second
+        // move the seek bar and the time along with the music, four times a second
+        // (the deck's zoomed waveform draws itself again for every frame of the
+        // screen, see `deck`)
         self._tick = Some(cx.spawn_in(window, async move |this, cx| {
-            let mut wait = Duration::from_millis(250);
             loop {
-                cx.background_executor().timer(wait).await;
+                cx.background_executor().timer(Duration::from_millis(250)).await;
                 let still_here = this.update_in(cx, |bar, window, cx| {
                     if !bar.dragging
                         && let Some(length) = bar.length()
@@ -143,12 +178,9 @@ impl PlayerBar {
                     }
                     bar.tell_covers(cx); // a track that ends pauses by itself
                     cx.notify();
-                    let smooth = bar.view == View::Deck && !bar.player.paused() && !bar.wave.is_empty();
-                    Duration::from_millis(if smooth { 33 } else { 250 })
                 });
-                match still_here {
-                    Ok(next) => wait = next,
-                    Err(_) => break,
+                if still_here.is_err() {
+                    break;
                 }
             }
         }));
@@ -187,7 +219,7 @@ impl PlayerBar {
     }
 
     /// Where the music is, for drawing. The player only learns it when the
-    /// sound server takes the next chunk of audio (every 50-150 ms), so its
+    /// sound system takes the next chunk of audio (every 10-150 ms), so its
     /// answer moves in steps; a scrolling waveform would stutter. So the shown
     /// position runs on its own clock, nudged a little towards the player's
     /// answer each frame, and set to it outright after a seek or a pause.
@@ -198,15 +230,15 @@ impl PlayerBar {
             return reported;
         }
         let now = Instant::now();
-        let (at, since) = match self.clock {
-            Some((at, since)) => (at, since),
-            None => (reported, now),
+        let clock = match self.clock {
+            Some((clock, since)) => clock.tick(now.duration_since(since).as_secs_f64(), reported),
+            None => Clock {
+                shown: reported,
+                ran: 0.0,
+            },
         };
-        let shown = at + now.duration_since(since).as_secs_f64();
-        let off = reported - shown;
-        let shown = if off.abs() > 0.5 { reported } else { shown + off * 0.1 };
-        self.clock = Some((shown, now));
-        shown
+        self.clock = Some((clock, now));
+        clock.shown
     }
 
     fn length(&self) -> Option<f64> {
@@ -242,6 +274,19 @@ impl PlayerBar {
         Rc::new(move |t, _, cx| {
             bar.update(cx, |bar, cx| {
                 bar.player.seek(t);
+                bar.clock = None;
+                cx.notify();
+            })
+            .ok();
+        })
+    }
+
+    /// The mouse wheel on the zoomed waveform: closer, or more of the track.
+    fn zoomer(cx: &mut Context<Self>) -> Zoom {
+        let bar = cx.entity().downgrade();
+        Rc::new(move |closer, _, cx| {
+            bar.update(cx, |bar, cx| {
+                bar.zoom_bars = (bar.zoom_bars * 0.8f64.powf(closer)).clamp(ZOOM_RANGE.0, ZOOM_RANGE.1);
                 cx.notify();
             })
             .ok();
@@ -373,7 +418,11 @@ impl PlayerBar {
             .into_any_element()
     }
 
-    fn deck(&mut self, label: SharedString, track_id: i64, cx: &mut Context<Self>) -> AnyElement {
+    fn deck(&mut self, label: SharedString, track_id: i64, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if !self.player.paused() && !self.wave.is_empty() {
+            // again for the screen's next frame: the waveform scrolls
+            window.request_animation_frame();
+        }
         let theme = cx.theme().clone();
         let row = self.row(cx);
         let snapshot = self.data.read(cx).snapshot();
@@ -416,15 +465,13 @@ impl PlayerBar {
                     .child("No waveform yet: the file hasn't been analyzed."),
             )
         } else {
-            let around = match self.wave.bpm {
-                Some(bpm) => ZOOM_BARS * 240.0 / bpm,
-                None => ZOOM_SECONDS,
-            };
+            let around = self.zoom_bars * self.wave.bpm.map_or(BAR_SECONDS, |bpm| 240.0 / bpm);
             v_flex()
                 .gap_2()
                 .child(
                     WaveView::around("deck-zoom", &self.wave, at, around, 96.0)
                         .on_seek(seek.clone())
+                        .on_zoom(Self::zoomer(cx))
                         .render(cx),
                 )
                 .child(
@@ -509,7 +556,7 @@ impl PlayerBar {
 }
 
 impl Render for PlayerBar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(loaded) = self.player.loaded().cloned() else {
             // nothing plays: show why, if it failed to start
             return match self.error.clone() {
@@ -541,7 +588,7 @@ impl Render for PlayerBar {
         let label: SharedString = loaded.label.clone().into();
         match self.view {
             View::Mini => self.mini(label, loaded.track_id, cx),
-            View::Deck => self.deck(label, loaded.track_id, cx),
+            View::Deck => self.deck(label, loaded.track_id, window, cx),
         }
     }
 }
@@ -550,4 +597,32 @@ impl Render for PlayerBar {
 fn clock(seconds: f64) -> String {
     let s = seconds.max(0.0);
     format!("{}:{:02}", (s / 60.0) as u64, (s % 60.0) as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Clock; // not all of it: GPUI has a `test` of its own
+
+    #[test]
+    fn the_clock_runs_evenly_though_the_player_answers_in_steps() {
+        // the sound server takes 100 ms at a time, 60 frames a second are drawn
+        let (dt, chunk) = (1.0 / 60.0, 0.1);
+        let answer = |t: f64| (t / chunk).ceil() * chunk;
+        let mut clock = Clock {
+            shown: answer(0.0),
+            ran: 0.0,
+        };
+        let mut steps = Vec::new();
+        for frame in 1..=600 {
+            let next = clock.tick(dt, answer(frame as f64 * dt));
+            steps.push(next.shown - clock.shown);
+            clock = next;
+        }
+        for step in &steps[180..] {
+            assert!((step / dt - 1.0).abs() < 0.03, "a step of {:.1} ms", step * 1000.0);
+        }
+        assert!((clock.shown - 10.05).abs() < 0.03, "at {}", clock.shown);
+        // a jump in the track is followed at once
+        assert_eq!(clock.tick(dt, 200.0).shown, 200.0);
+    }
 }

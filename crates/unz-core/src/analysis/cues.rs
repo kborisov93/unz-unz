@@ -12,6 +12,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::grid::BeatGrid;
 use crate::decode::Mono;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -33,7 +34,7 @@ impl Cue {
 }
 
 /// Loudness of each bar in dB: (overall, bass).
-fn bar_levels(audio: &Mono, first_bar_s: f64, bar_s: f64) -> Vec<(f64, f64)> {
+fn bar_levels(audio: &Mono, grid: &BeatGrid) -> Vec<(f64, f64)> {
     let rate = audio.rate as f64;
     let a = (1.0 - (-2.0 * std::f64::consts::PI * 150.0 / rate).exp()) as f32;
     let mut y = 0.0f32;
@@ -45,32 +46,29 @@ fn bar_levels(audio: &Mono, first_bar_s: f64, bar_s: f64) -> Vec<(f64, f64)> {
             y
         })
         .collect();
-    let bars = ((audio.duration_s() - first_bar_s) / bar_s).floor().max(0.0) as usize;
+    let bars = (grid.beat_at(audio.duration_s()) / 4.0).floor().max(0.0) as usize;
+    let start = |bar: usize| ((grid.time_of(bar as f64 * 4.0) * rate) as usize).min(audio.samples.len());
     let level = |sig: &[f32], from: usize, to: usize| {
         let part = &sig[from.min(to)..to];
         10.0 * (part.iter().map(|x| (x * x) as f64).sum::<f64>() / part.len().max(1) as f64 + 1e-12).log10()
     };
     (0..bars)
         .map(|b| {
-            let from = ((first_bar_s + b as f64 * bar_s) * rate) as usize;
-            let to = (((first_bar_s + (b + 1) as f64 * bar_s) * rate) as usize).min(audio.samples.len());
+            let (from, to) = (start(b), start(b + 1));
             (level(&audio.samples, from, to), level(&low, from, to))
         })
         .collect()
 }
 
-/// Places cues on the grid given by `bpm` and the first downbeat.
-pub fn place(audio: &Mono, bpm: f64, downbeat_s: f64) -> Vec<Cue> {
-    let bar_s = 4.0 * 60.0 / bpm;
-    // count bars from the first whole bar at or after the start of the file
-    let first = downbeat_s.rem_euclid(bar_s);
-    let levels = bar_levels(audio, first, bar_s);
+/// Places cues on the bars of a beat grid.
+pub fn place(audio: &Mono, grid: &BeatGrid) -> Vec<Cue> {
+    let levels = bar_levels(audio, grid);
     if levels.len() < 8 {
         return Vec::new();
     }
     // milliseconds are as exact as players store cues
     let ms = |t: f64| (t * 1000.0).round() / 1000.0;
-    let at = |bar: usize| ms(first + bar as f64 * bar_s);
+    let at = |bar: usize| ms(grid.time_of(bar as f64 * 4.0));
     let loudest = levels.iter().map(|l| l.0).fold(f64::MIN, f64::max);
     let has_music = |l: &(f64, f64)| l.0 > loudest - 30.0;
     let start = levels.iter().position(has_music).unwrap_or(0);
@@ -102,7 +100,7 @@ pub fn place(audio: &Mono, bpm: f64, downbeat_s: f64) -> Vec<Cue> {
         Cue {
             time_s: at(start),
             hot: None,
-            loop_s: Some(ms(8.0 * bar_s)),
+            loop_s: Some(ms(at(start + 8) - at(start))),
             label: "Intro loop".into(),
         },
     ];
@@ -152,13 +150,13 @@ pub fn place(audio: &Mono, bpm: f64, downbeat_s: f64) -> Vec<Cue> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::analysis::tempo::tests::techno;
+    use crate::analysis::beats::tests::techno;
 
     #[test]
     fn cues_sit_on_bars_at_the_changes() {
         // techno(): bass from beat 32 (bar 8) to beat 64 (bar 16), again from beat 96 (bar 24)
         let audio = techno(125.0, 0.2, 60.0 * 4.0 * 40.0 / 125.0, 22_050);
-        let cues = place(&audio, 125.0, 0.2);
+        let cues = place(&audio, &BeatGrid::straight(125.0, 0.2));
         let bar = 4.0 * 60.0 / 125.0;
         let start = cues.iter().find(|c| c.hot == Some(0)).unwrap();
         assert!((start.time_s - 0.2).abs() < 1e-3);

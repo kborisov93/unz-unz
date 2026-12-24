@@ -3,7 +3,14 @@
 //! grid (bars brighter), cue points with their letter, and where the music is.
 //!
 //! The same drawing serves the whole track (the overview) and a few bars
-//! around the playhead (the zoomed view in the player's deck).
+//! around the playhead (the zoomed view in the player's deck), which scrolls.
+//!
+//! **Scrolling smoothly.** GPUI rounds every rectangle to whole pixels, each by
+//! itself. Bars that slide by a third of a pixel then jump one after the other,
+//! and change their width while they do. So the scrolling view never moves a
+//! rectangle: it has one for each column of pixels on the screen, and works out how
+//! tall the wave is at just that place (`Scroll::heights`). Lines are drawn over
+//! two columns, each as strong as the part of the line that's in it (`cover`).
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -13,6 +20,7 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use unz_core::analysis::cues::Cue;
+use unz_core::analysis::grid::BeatGrid;
 use unz_core::analysis::waveform::{SLICES_PER_SECOND, Slice, Waveform};
 use unz_core::store::FileAnalysis;
 
@@ -23,8 +31,7 @@ pub struct WaveData {
     pub cues: Arc<Vec<Cue>>,
     pub duration_s: f64,
     pub bpm: Option<f64>,
-    /// Where the first downbeat is: the grid's start.
-    pub grid_offset_s: Option<f64>,
+    pub grid: Option<Arc<BeatGrid>>,
     /// Slices in a second of music (fewer in a thumbnail).
     pub per_second: f64,
 }
@@ -44,7 +51,7 @@ impl WaveData {
             cues: Arc::new(cues),
             duration_s,
             bpm: a.bpm.filter(|b| *b > 0.0),
-            grid_offset_s: a.grid_offset_s,
+            grid: a.grid().map(Arc::new),
             per_second: SLICES_PER_SECOND,
         }
     }
@@ -75,6 +82,9 @@ impl WaveData {
 /// A click on the waveform: go to this second.
 pub type Seek = Rc<dyn Fn(f64, &mut Window, &mut App)>;
 
+/// The wheel turned on the waveform: closer (1.0) or further away (-1.0).
+pub type Zoom = Rc<dyn Fn(f64, &mut Window, &mut App)>;
+
 /// The part of the track shown and what to draw on it.
 pub struct WaveView {
     data: WaveData,
@@ -84,6 +94,9 @@ pub struct WaveView {
     playhead_s: Option<f64>,
     height: f32,
     seek: Option<Seek>,
+    zoom: Option<Zoom>,
+    /// Moves with the music, so it's drawn for that (see the top of this file).
+    scrolls: bool,
     id: SharedString,
 }
 
@@ -97,6 +110,8 @@ impl WaveView {
             playhead_s: None,
             height,
             seek: None,
+            zoom: None,
+            scrolls: false,
             id: id.into(),
         }
     }
@@ -110,6 +125,8 @@ impl WaveView {
             playhead_s: Some(at_s),
             height,
             seek: None,
+            zoom: None,
+            scrolls: true,
             id: id.into(),
         }
     }
@@ -124,6 +141,11 @@ impl WaveView {
         self
     }
 
+    pub fn on_zoom(mut self, zoom: Zoom) -> Self {
+        self.zoom = Some(zoom);
+        self
+    }
+
     pub fn render(self, cx: &App) -> Stateful<Div> {
         let theme = cx.theme();
         let (from, to) = (self.from_s, self.to_s);
@@ -135,6 +157,13 @@ impl WaveView {
         let drawn: Rc<Cell<Bounds<Pixels>>> = Rc::new(Cell::new(Bounds::default()));
         let drawn_paint = drawn.clone();
         let playhead = self.playhead_s;
+        let scrolls = self.scrolls;
+        let mark = |c: &Cue| match c.hot_letter() {
+            Some(letter) => (theme.green, letter.to_string()),
+            None if c.loop_s.is_some() => (theme.yellow, "↻".to_string()),
+            None => (theme.red, String::new()),
+        };
+        let cue_lines: Vec<(f64, Hsla)> = self.data.cues.iter().map(|c| (c.time_s, mark(c).0)).collect();
 
         let picture = canvas(
             move |bounds, _, _| drawn_paint.set(bounds),
@@ -142,7 +171,29 @@ impl WaveView {
                 let width = f32::from(bounds.size.width);
                 let h = f32::from(bounds.size.height);
                 let centre = h / 2.0;
-                let x_of = |t: f64| bounds.origin.x + px(((t - from) / span) as f32 * width);
+                // everything across is in the screen's own pixels
+                let scale = window.scale_factor();
+                let left = (f32::from(bounds.origin.x) * scale).round();
+                let wide = (width * scale).round().max(1.0);
+                let column = |window: &mut Window, i: f32, count: f32, half: f32, color: Hsla| {
+                    window.paint_quad(fill(
+                        Bounds::new(
+                            point(px((left + i) / scale), bounds.origin.y + px(centre - half)),
+                            size(px(count / scale), px(2.0 * half)),
+                        ),
+                        color,
+                    ));
+                };
+                // a line from top to bottom, `thick` points wide, starting at a time
+                let upright = |window: &mut Window, t: f64, thick: f32, color: Hsla| {
+                    let x = ((t - from) / span) as f32 * wide;
+                    let thick = (thick * scale).round().max(1.0);
+                    for (i, share) in cover(x, thick, scrolls) {
+                        if i >= 0.0 && i < wide {
+                            column(window, i, 1.0, centre, color.opacity(share));
+                        }
+                    }
+                };
                 window.paint_quad(fill(
                     Bounds::new(
                         point(bounds.origin.x, bounds.origin.y + px(centre)),
@@ -151,76 +202,70 @@ impl WaveView {
                     line,
                 ));
 
-                // the waveform, one column every 2 pixels
-                let columns = (width / 2.0).max(1.0) as usize;
-                let w = width / columns as f32;
                 let colors = [
                     hsla(0.58, 0.85, 0.55, 0.85),
                     hsla(0.08, 0.9, 0.55, 0.85),
                     hsla(0.0, 0.0, 0.95, 0.85),
                 ];
-                // Each bar covers a fixed stretch of the track (bar k: k·step to
-                // (k+1)·step seconds), not a stretch of the view: when the view
-                // scrolls, the bars slide along instead of changing shape.
-                let step = span / columns as f64;
-                let first = (from / step).floor() as i64;
-                for k in first..=first + columns as i64 {
-                    let a = k as f64 * step;
-                    let s = slice_between(&data.wave, data.per_second, a, a + step);
-                    let x = x_of(a);
-                    // widest first, so the narrower bands draw on top
-                    for (value, color) in [s.low, s.mid, s.high].into_iter().zip(colors) {
-                        let half = value as f32 / 255.0 * centre;
-                        if half < 0.5 {
-                            continue;
+                // widest first, so the narrower bands draw on top
+                let mut bands = |i: f32, count: f32, values: [f32; 3]| {
+                    for (value, color) in values.into_iter().zip(colors) {
+                        let half = value / 255.0 * centre;
+                        if half >= 0.5 {
+                            column(window, i, count, half, color);
                         }
-                        window.paint_quad(fill(
-                            Bounds::new(
-                                point(x, bounds.origin.y + px(centre - half)),
-                                size(px(w.max(1.0)), px(2.0 * half)),
-                            ),
-                            color,
-                        ));
+                    }
+                };
+                if scrolls {
+                    let view = Scroll::new(&data, from, span, wide as usize);
+                    for (i, values) in view.heights().enumerate() {
+                        bands(i as f32, 1.0, values);
+                    }
+                } else {
+                    // one bar every 2 points
+                    let bar = (2.0 * scale).round();
+                    for k in 0..(wide / bar).ceil() as usize {
+                        let at = |k: usize| from + span * (k as f32 * bar / wide) as f64;
+                        let s = slice_between(&data.wave, data.per_second, at(k), at(k + 1));
+                        bands(k as f32 * bar, bar, [s.low, s.mid, s.high].map(f32::from));
                     }
                 }
 
                 // the beat grid: beats when there's room, else bars, else 8-bar phrases
-                if let (Some(bpm), Some(offset)) = (data.bpm, data.grid_offset_s) {
-                    let beat = 60.0 / bpm;
-                    let beat_px = beat / span * width as f64;
+                if let Some(grid) = &data.grid {
+                    let beat_px = 60.0 / grid.bpm / span * width as f64;
                     let step = [1i64, 4, 32].into_iter().find(|n| beat_px * *n as f64 >= 6.0);
                     if let Some(step) = step {
-                        let first = ((from.max(0.0) - offset) / beat).ceil() as i64;
-                        let first = first + (step - first.rem_euclid(step)) % step;
-                        let mut k = first;
-                        loop {
-                            let t = offset + k as f64 * beat;
-                            if t > to.min(data.duration_s) {
+                        let strong = if step == 1 { 4 } else { 32 };
+                        let first = (grid.beat_at(from.max(0.0)) / step as f64).ceil() as i64 * step;
+                        let end = to.min(data.duration_s);
+                        for k in (first..).step_by(step as usize) {
+                            let t = grid.time_of(k as f64);
+                            if t > end {
                                 break;
                             }
-                            let strong = if step == 1 {
-                                k.rem_euclid(4) == 0
-                            } else {
-                                k.rem_euclid(32) == 0
-                            };
-                            let alpha = if strong { 0.45 } else { 0.18 };
-                            window.paint_quad(fill(
-                                Bounds::new(point(x_of(t), bounds.origin.y), size(px(1.0), bounds.size.height)),
-                                hsla(0.0, 0.0, 1.0, alpha),
-                            ));
-                            k += step;
+                            let alpha = if k.rem_euclid(strong) == 0 { 0.45 } else { 0.18 };
+                            upright(window, t, 1.0, hsla(0.0, 0.0, 1.0, alpha));
                         }
                     }
                 }
+                for (t, color) in &cue_lines {
+                    upright(window, *t, 1.0, *color);
+                }
 
                 if let Some(at) = playhead.filter(|t| (from..=to).contains(t)) {
-                    window.paint_quad(fill(
-                        Bounds::new(
-                            point(x_of(at) - px(1.0), bounds.origin.y),
-                            size(px(2.0), bounds.size.height),
-                        ),
-                        playhead_color,
-                    ));
+                    if scrolls {
+                        // always in the middle: it stands still while the rest moves
+                        column(
+                            window,
+                            (wide / 2.0).floor(),
+                            (2.0 * scale).round(),
+                            centre,
+                            playhead_color,
+                        );
+                    } else {
+                        upright(window, at, 2.0, playhead_color);
+                    }
                 }
             },
         )
@@ -233,27 +278,16 @@ impl WaveView {
             .filter(|c| (from..=to).contains(&c.time_s))
             .map(|c| {
                 let at = ((c.time_s - from) / span) as f32;
-                let (color, text) = match c.hot_letter() {
-                    Some(letter) => (theme.green, letter.to_string()),
-                    None if c.loop_s.is_some() => (theme.yellow, "↻".to_string()),
-                    None => (theme.red, String::new()),
-                };
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left(relative(at))
-                    .w(px(1.))
-                    .bg(color)
-                    .child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left(px(2.))
-                            .text_xs()
-                            .text_color(color)
-                            .child(text),
-                    )
+                let (color, text) = mark(c);
+                div().absolute().top_0().left(relative(at)).child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left(px(2.))
+                        .text_xs()
+                        .text_color(color)
+                        .child(text),
+                )
             })
             .collect::<Vec<_>>();
 
@@ -268,6 +302,15 @@ impl WaveView {
             .overflow_hidden()
             .child(picture)
             .children(marks)
+            .when_some(self.zoom, |el, zoom| {
+                el.on_scroll(move |event, window, cx| {
+                    let turned = f32::from(event.delta.pixel_delta(px(20.)).y);
+                    if turned != 0.0 {
+                        zoom(turned.signum() as f64, window, cx);
+                    }
+                    cx.stop_propagation();
+                })
+            })
             .when_some(self.seek, move |el, seek| {
                 el.cursor_pointer()
                     .on_mouse_down(MouseButton::Left, move |event, window, cx| {
@@ -298,4 +341,125 @@ fn slice_between(wave: &Waveform, per_second: f64, from_s: f64, to_s: f64) -> Sl
             mid: acc.mid.max(s.mid),
             high: acc.high.max(s.high),
         })
+}
+
+/// The columns of pixels a line covers that starts at `x`, and how much of each. A
+/// line that doesn't move goes on the nearest whole pixels, which is sharper.
+fn cover(x: f32, thick: f32, moves: bool) -> impl Iterator<Item = (f32, f32)> {
+    let x = if moves { x } else { x.round() };
+    let first = x.floor();
+    (0..=thick as usize)
+        .map(move |n| {
+            let i = first + n as f32;
+            (i, (x + thick).min(i + 1.0) - x.max(i))
+        })
+        .filter(|(_, share)| *share > 0.01)
+}
+
+/// The wave in a view that scrolls, a value for each column of pixels.
+///
+/// The track is divided into bars of a fixed length, wherever the view is; each
+/// has the loudest value in it. Between the middles of two bars the height goes
+/// in a straight line. So the picture is always the same, only its place changes.
+struct Scroll {
+    bars: Vec<[f32; 3]>,
+    /// The first column's place among the bars, and how much further the next is.
+    start: f64,
+    step: f64,
+    columns: usize,
+}
+
+impl Scroll {
+    fn new(data: &WaveData, from_s: f64, span_s: f64, columns: usize) -> Scroll {
+        let column_s = span_s / columns.max(1) as f64;
+        // at least as long as one slice of the stored wave, and one and a half pixels
+        let bar_s = (1.0 / data.per_second.max(1.0)).max(1.5 * column_s);
+        let first = (from_s / bar_s).floor() as i64 - 1;
+        let last = ((from_s + span_s) / bar_s).ceil() as i64 + 1;
+        let bars = (first..=last)
+            .map(|k| {
+                let s = slice_between(
+                    &data.wave,
+                    data.per_second,
+                    k as f64 * bar_s,
+                    (k + 1) as f64 * bar_s - 1e-9,
+                );
+                [s.low, s.mid, s.high].map(f32::from)
+            })
+            .collect();
+        Scroll {
+            bars,
+            // from the middle of the first bar to the middle of the first column
+            start: (from_s + column_s / 2.0) / bar_s - first as f64 - 0.5,
+            step: column_s / bar_s,
+            columns,
+        }
+    }
+
+    fn heights(&self) -> impl Iterator<Item = [f32; 3]> {
+        (0..self.columns).map(|i| {
+            let at = self.start + i as f64 * self.step;
+            let k = at as usize;
+            match (self.bars.get(k), self.bars.get(k + 1)) {
+                (Some(a), Some(b)) => std::array::from_fn(|n| a[n] + (b[n] - a[n]) * at.fract() as f32),
+                _ => [0.0; 3],
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Arc, SLICES_PER_SECOND, Scroll, Slice, WaveData, Waveform, cover};
+
+    /// 20 seconds with one hit, 30 ms long, at 10 s.
+    fn one_hit() -> WaveData {
+        let mut slices = vec![Slice::default(); 3000];
+        for s in &mut slices[1500..1505] {
+            s.low = 200;
+        }
+        WaveData {
+            wave: Arc::new(Waveform { slices }),
+            duration_s: 20.0,
+            per_second: SLICES_PER_SECOND,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_hit_scrolls_evenly_by_parts_of_a_pixel() {
+        let data = one_hit();
+        for seconds in [2.0, 8.0, 16.0] {
+            let (columns, span) = (1000, seconds);
+            let places: Vec<(f64, f64)> = (0..40)
+                .map(|frame| {
+                    // a third of a pixel per frame
+                    let from = 10.0 - span / 2.0 + frame as f64 * span / columns as f64 / 3.0;
+                    let view = Scroll::new(&data, from, span, columns);
+                    let (mut sum, mut at) = (0.0, 0.0);
+                    for (i, h) in view.heights().enumerate() {
+                        sum += h[0] as f64;
+                        at += h[0] as f64 * i as f64;
+                    }
+                    (at / sum, sum)
+                })
+                .collect();
+            for pair in places.windows(2) {
+                let moved = pair[0].0 - pair[1].0;
+                assert!((moved - 1.0 / 3.0).abs() < 0.12, "{seconds} s: moved {moved:.2} pixels");
+                assert!(
+                    (pair[1].1 / pair[0].1 - 1.0).abs() < 0.12,
+                    "{seconds} s: changes its size"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_moving_line_is_shared_by_two_columns() {
+        let parts: Vec<_> = cover(10.25, 1.0, true).collect();
+        assert_eq!(parts, [(10.0, 0.75), (11.0, 0.25)]);
+        assert_eq!(cover(10.0, 1.0, true).collect::<Vec<_>>(), [(10.0, 1.0)]);
+        assert_eq!(cover(10.4, 2.0, false).collect::<Vec<_>>(), [(10.0, 1.0), (11.0, 1.0)]);
+    }
 }

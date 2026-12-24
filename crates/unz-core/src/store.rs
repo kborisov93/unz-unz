@@ -3,6 +3,7 @@
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, Row};
 
+use crate::analysis::grid::BeatGrid;
 use crate::db::{now, parse_time};
 use crate::models::{Source, SourceKind, Track, TrackStatus};
 
@@ -51,12 +52,20 @@ pub struct FileAnalysis {
     pub bpm: Option<f64>,
     /// Seconds from the start of the file to the first downbeat.
     pub grid_offset_s: Option<f64>,
+    /// JSON, when the grid isn't straight; read it all with `grid`.
+    pub grid_bends: Option<String>,
     pub key: Option<String>,
     pub energy: Option<i64>,
     pub loudness: Option<f64>,
     pub waveform: Option<Vec<u8>>,
     /// JSON list of cue points and loops.
     pub cues: Option<String>,
+}
+
+impl FileAnalysis {
+    pub fn grid(&self) -> Option<BeatGrid> {
+        BeatGrid::stored(self.bpm, self.grid_offset_s, self.grid_bends.as_deref())
+    }
 }
 
 /// What `file_analysis` has for `path`.
@@ -77,6 +86,7 @@ pub fn file_analysis(conn: &Connection, path: &str) -> Result<Option<FileAnalysi
                 quality_note: r.get("quality_note")?,
                 bpm: r.get("bpm")?,
                 grid_offset_s: r.get("grid_offset_s")?,
+                grid_bends: r.get("grid_bends")?,
                 key: r.get("key")?,
                 energy: r.get("energy")?,
                 loudness: r.get("loudness")?,

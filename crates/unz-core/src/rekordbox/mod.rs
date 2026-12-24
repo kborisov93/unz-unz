@@ -16,14 +16,16 @@ pub mod usb;
 pub mod xml;
 
 use std::collections::HashMap;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use rusqlite::Connection;
 
 use crate::analysis::cues::Cue;
+use crate::analysis::grid::BeatGrid;
 use crate::analysis::key::Key;
-use crate::analysis::waveform::Waveform;
+use crate::analysis::waveform::{SLICES_PER_SECOND, Slice, Waveform};
 use crate::config::Settings;
 use crate::library_index;
 use crate::store;
@@ -46,8 +48,8 @@ pub struct ExportTrack {
     pub isrc: Option<String>,
     pub key: Option<Key>,
     pub bpm: Option<f64>,
-    /// The first downbeat, in seconds.
-    pub first_beat_s: Option<f64>,
+    /// In Pioneer's time, like the cues and the waveform (see `lead_s`).
+    pub grid: Option<BeatGrid>,
     pub energy: Option<u8>,
     pub duration_s: f64,
     /// "flac", "mp3", "wav", "aiff", "m4a".
@@ -77,34 +79,98 @@ impl ExportTrack {
         tagging::read_cover(&self.path)
     }
 
-    /// The first beat at or after the start, its number in the bar (1-4), and
-    /// the length of a beat — or `None` without a tempo.
-    pub fn grid(&self) -> Option<(f64, u8, f64)> {
-        let bpm = self.bpm.filter(|b| *b > 0.0)?;
-        let beat = 60.0 / bpm;
-        let downbeat = self.first_beat_s.unwrap_or(0.0);
-        // step back from the downbeat to the earliest beat inside the track
-        let back = (downbeat / beat).floor();
-        let first = downbeat - back * beat;
-        let number = ((-(back as i64)).rem_euclid(4) + 1) as u8;
-        Some((first, number, beat))
-    }
-
-    /// Every beat: (time in seconds, number in the bar).
-    pub fn beats(&self) -> Vec<(f64, u8)> {
-        let Some((first, number, beat)) = self.grid() else {
+    /// Every beat in the track.
+    pub fn beats(&self) -> Vec<GridBeat> {
+        let Some(grid) = &self.grid else {
             return Vec::new();
         };
-        let mut out = Vec::new();
-        let mut t = first;
-        let mut n = number;
-        while t < self.duration_s {
-            out.push((t, n));
-            t += beat;
-            n = n % 4 + 1;
-        }
-        out
+        let first = (grid.beat_at(0.0) - 1e-6).ceil() as i64;
+        (first..)
+            .map(|k| GridBeat {
+                time_s: grid.time_of(k as f64).max(0.0),
+                number: (k.rem_euclid(4) + 1) as u8,
+                bpm: grid.bpm_at(k as f64 + 0.5),
+            })
+            .take_while(|b| b.time_s < self.duration_s)
+            .collect()
     }
+}
+
+/// One beat, as players want it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GridBeat {
+    pub time_s: f64,
+    /// In the bar: 1-4.
+    pub number: u8,
+    /// The tempo from here to the next beat.
+    pub bpm: f64,
+}
+
+/// How much later the same sound is on Pioneer's clock than on ours, in seconds.
+///
+/// MP3s made by LAME (most of them) start with a frame that holds no music but
+/// facts about the file. We skip it, like most players. Rekordbox and the CDJs play
+/// it, as 26 ms of silence: without this, everything we export for such a file
+/// would be that much too early. They do know the same frame of other encoders
+/// (ffmpeg's "Lavc") and skip it. Measured on 250 files analysed by Rekordbox.
+fn lead_s(path: &Path) -> f64 {
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return 0.0;
+    };
+    first_frame(&mut file).map_or(0.0, |frame| lame_lead_s(&frame))
+}
+
+/// The start of an MP3's first frame, after its ID3 tags.
+fn first_frame(file: &mut (impl Read + Seek)) -> Option<Vec<u8>> {
+    let mut start = 0u64;
+    let mut head = [0u8; 10];
+    loop {
+        file.seek(SeekFrom::Start(start)).ok()?;
+        file.read_exact(&mut head).ok()?;
+        if &head[..3] != b"ID3" {
+            break;
+        }
+        let size = head[6..].iter().fold(0u64, |n, b| n << 7 | (b & 0x7f) as u64);
+        start += 10 + size;
+    }
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(16 << 10).read_to_end(&mut bytes).ok()?;
+    // there may be some padding first
+    let is_frame =
+        |b: &[u8]| b[0] == 0xff && b[1] & 0xe6 == 0xe2 && !matches!(b[2] >> 4, 0 | 15) && b[2] & 0x0c != 0x0c;
+    let at = bytes.windows(3).position(is_frame)?;
+    Some(bytes.split_off(at))
+}
+
+/// The length of the frame, if it's one of LAME's with facts in it.
+fn lame_lead_s(frame: &[u8]) -> f64 {
+    let facts = &frame[..frame.len().min(200)];
+    let find = |tag: &[u8]| facts.windows(tag.len()).position(|w| w == tag);
+    let Some(tag) = find(b"Xing").or_else(|| find(b"Info")).filter(|at| *at < 60) else {
+        return 0.0;
+    };
+    // which facts are there: frames, bytes, a table for seeking, quality; then the encoder
+    let flags = frame.get(tag + 7).copied().unwrap_or(0);
+    let sizes = [(1, 4), (2, 4), (4, 100), (8, 4)];
+    let skip: usize = sizes.iter().filter(|(bit, _)| flags & bit != 0).map(|(_, n)| n).sum();
+    if frame.get(tag + 8 + skip..tag + 12 + skip) != Some(&b"LAME"[..]) {
+        return 0.0;
+    }
+    let mpeg1 = frame[1] & 0x18 == 0x18;
+    let rate = [44_100.0, 48_000.0, 32_000.0][(frame[2] >> 2 & 3).min(2) as usize];
+    match (mpeg1, frame[1] & 0x18) {
+        (true, _) => 1152.0 / rate,
+        (_, 0x10) => 576.0 / (rate / 2.0),
+        _ => 576.0 / (rate / 4.0),
+    }
+}
+
+/// The waveform with this much silence before it.
+fn delayed(mut wave: Waveform, seconds: f64) -> Waveform {
+    let slices = (seconds * SLICES_PER_SECOND).round() as usize;
+    wave.slices.splice(0..0, std::iter::repeat_n(Slice::default(), slices));
+    wave
 }
 
 /// A playlist: a name and its tracks (indexes into `Export::tracks`), in order.
@@ -147,6 +213,16 @@ fn export_track(conn: &Connection, track: &crate::models::Track, path: &Path) ->
         .as_ref()
         .and_then(|a| a.bpm)
         .or_else(|| tag(Field::Bpm).and_then(|b| b.parse().ok()));
+    let lead_s = if info.codec == "mp3" { lead_s(path) } else { 0.0 };
+    let cues: Vec<Cue> = analysis
+        .as_ref()
+        .and_then(|a| a.cues.as_deref())
+        .and_then(|c| serde_json::from_str(c).ok())
+        .unwrap_or_default();
+    let later = |c: Cue| Cue {
+        time_s: c.time_s + lead_s,
+        ..c
+    };
     Some(ExportTrack {
         track_id: track.id,
         path: path.to_path_buf(),
@@ -160,7 +236,7 @@ fn export_track(conn: &Connection, track: &crate::models::Track, path: &Path) ->
         isrc: tag(Field::Isrc),
         key,
         bpm,
-        first_beat_s: analysis.as_ref().and_then(|a| a.grid_offset_s),
+        grid: analysis.as_ref().and_then(|a| a.grid()).map(|g| g.shifted(lead_s)),
         energy: analysis.as_ref().and_then(|a| a.energy).map(|e| e as u8),
         duration_s: info
             .duration_s
@@ -171,15 +247,12 @@ fn export_track(conn: &Connection, track: &crate::models::Track, path: &Path) ->
         sample_rate: info.sample_rate,
         bit_depth: info.bit_depth,
         size: info.size,
-        cues: analysis
-            .as_ref()
-            .and_then(|a| a.cues.as_deref())
-            .and_then(|c| serde_json::from_str(c).ok())
-            .unwrap_or_default(),
+        cues: cues.into_iter().map(later).collect(),
         waveform: analysis
             .as_ref()
             .and_then(|a| a.waveform.as_deref())
-            .and_then(Waveform::from_bytes),
+            .and_then(Waveform::from_bytes)
+            .map(|w| delayed(w, lead_s)),
         sound_tags: sound_tags(conn, track.id, path),
         date_added: track
             .imported_at
@@ -301,7 +374,7 @@ pub(crate) mod tests {
             isrc: None,
             key: Key::parse("8A"),
             bpm: Some(128.0),
-            first_beat_s: Some(1.0),
+            grid: Some(BeatGrid::straight(128.0, 1.0)),
             energy: Some(7),
             duration_s: 30.0,
             codec: "flac".into(),
@@ -344,14 +417,46 @@ pub(crate) mod tests {
     #[test]
     fn the_grid_starts_at_the_first_beat_in_the_track() {
         let t = track(Path::new("x.flac"), "Lowfield");
-        // 128 BPM: a beat is 0.46875 s; the downbeat at 1.0 s is beat 3 of the 1st bar's predecessor
-        let (first, number, beat) = t.grid().unwrap();
-        assert!((beat - 0.46875).abs() < 1e-9);
-        assert!((first - (1.0 - 2.0 * 0.46875)).abs() < 1e-9);
-        assert_eq!(number, 3);
+        // 128 BPM: a beat is 0.46875 s; before the "1" at 1.0 s there's room for two
         let beats = t.beats();
-        assert_eq!(beats[2], (1.0, 1));
-        assert_eq!(beats[3].1, 2);
-        assert!(beats.last().unwrap().0 < 30.0);
+        assert!((beats[0].time_s - (1.0 - 2.0 * 0.46875)).abs() < 1e-9);
+        assert_eq!((beats[0].number, beats[0].bpm), (3, 128.0));
+        assert_eq!((beats[2].time_s, beats[2].number), (1.0, 1));
+        assert_eq!(beats[3].number, 2);
+        assert!(beats.last().unwrap().time_s < 30.0);
+    }
+
+    #[test]
+    fn mp3s_by_lame_are_later_on_pioneer_players() {
+        // MPEG-1 layer 3, 128 kbps, 44.1 kHz; 32 bytes of side information, then the facts
+        let frame = |encoder: &[u8]| {
+            let mut f = vec![0xff, 0xfb, 0x90, 0x00];
+            f.resize(36, 0);
+            f.extend(b"Info\0\0\0\x0f");
+            f.resize(f.len() + 112, 0);
+            f.extend(encoder);
+            f.resize(417, 0);
+            f
+        };
+        assert!((lame_lead_s(&frame(b"LAME3.100")) - 1152.0 / 44_100.0).abs() < 1e-9);
+        assert_eq!(lame_lead_s(&frame(b"Lavc58.35")), 0.0);
+        assert_eq!(lame_lead_s(&[0xff, 0xfb, 0x90, 0x00]), 0.0);
+        // after a tag of 300 bytes
+        let mut file = b"ID3\x04\0\0\0\0\x02\x2c".to_vec();
+        file.resize(310, 7);
+        file.extend(frame(b"LAME3.99r"));
+        let found = first_frame(&mut std::io::Cursor::new(file)).unwrap();
+        assert!(lame_lead_s(&found) > 0.026);
+
+        let wave = Waveform {
+            slices: vec![Slice {
+                peak: 9,
+                ..Default::default()
+            }],
+        };
+        assert_eq!(
+            delayed(wave, 1152.0 / 44_100.0).slices.iter().position(|s| s.peak == 9),
+            Some(4)
+        );
     }
 }

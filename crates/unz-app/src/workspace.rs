@@ -49,11 +49,9 @@ impl Page {
 
 pub struct Workspace {
     data: Entity<AppData>,
-    overview: Entity<OverviewPage>,
-    tracks: Entity<TracksView>,
-    sources: Entity<SourcesPage>,
-    usb: Entity<UsbPage>,
+    scrollers: Scrollers,
     settings: Entity<SettingsPage>,
+    tracks: Entity<TracksView>,
     track: Entity<TrackPage>,
     player: Entity<PlayerBar>,
     updater: Entity<Updater>,
@@ -65,6 +63,39 @@ pub struct Workspace {
     /// "What's new" was looked at (once the data has loaded).
     whats_new_checked: bool,
     _subscriptions: Vec<Subscription>,
+}
+
+/// A page that scrolls as a whole. It's a view of its own so that it can be kept
+/// (`cached`) while something else in the window changes: the player's waveform is
+/// drawn for every frame of the screen, and the page behind it needn't be.
+struct Scroller {
+    page: AnyView,
+    /// Beside the track list: closer to the edges, with a line between.
+    docked: bool,
+}
+
+impl Render for Scroller {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("scroller")
+            .size_full()
+            .overflow_y_scroll()
+            .map(|el| match self.docked {
+                true => el.p_4().border_l_1().border_color(cx.theme().border),
+                false => el.p_6(),
+            })
+            .child(self.page.clone())
+    }
+}
+
+/// The pages that scroll as a whole.
+struct Scrollers {
+    overview: Entity<Scroller>,
+    sources: Entity<Scroller>,
+    usb: Entity<Scroller>,
+    settings: Entity<Scroller>,
+    track: Entity<Scroller>,
+    docked_track: Entity<Scroller>,
 }
 
 impl Workspace {
@@ -104,13 +135,20 @@ impl Workspace {
                 cx.notify();
             }),
         ];
+        let mut scroller = |page: AnyView, docked: bool| cx.new(|_| Scroller { page, docked });
+        let scrollers = Scrollers {
+            overview: scroller(overview.into(), false),
+            sources: scroller(sources.into(), false),
+            usb: scroller(usb.into(), false),
+            settings: scroller(settings.clone().into(), false),
+            track: scroller(track.clone().into(), false),
+            docked_track: scroller(track.clone().into(), true),
+        };
         Workspace {
             data,
-            overview,
-            tracks,
-            sources,
-            usb,
+            scrollers,
             settings,
+            tracks,
             track,
             player,
             updater,
@@ -287,60 +325,43 @@ impl Render for Workspace {
         let data = self.data.read(cx);
         let error = data.error().cloned();
         let notice = data.notice().cloned();
+        // Each is drawn again only when it changes itself, not on every frame of the
+        // player's waveform.
+        let full = || StyleRefinement::default().size_full();
+        let scrolling = |page: &Entity<Scroller>| page.clone().cached(full()).into_any_element();
+        let track_list = matches!(self.page, Page::Tracks | Page::Review);
         let page: AnyElement = if !data.loaded() {
             div()
+                .p_6()
                 .text_color(cx.theme().muted_foreground)
                 .child("Loading…")
                 .into_any_element()
         } else {
             match self.page {
-                Page::Overview => self.overview.clone().into_any_element(),
-                // drawn again only when the list itself changes, not on every
-                // frame of the player's waveform
-                Page::Tracks | Page::Review => self
-                    .tracks
-                    .clone()
-                    .cached(StyleRefinement::default().size_full())
-                    .into_any_element(),
-                Page::Sources => self.sources.clone().into_any_element(),
-                Page::Usb => self.usb.clone().into_any_element(),
-                Page::Settings => self.settings.clone().into_any_element(),
-                Page::Track => self.track.clone().into_any_element(),
+                Page::Overview => scrolling(&self.scrollers.overview),
+                Page::Tracks | Page::Review => self.tracks.clone().cached(full()).into_any_element(),
+                Page::Sources => scrolling(&self.scrollers.sources),
+                Page::Usb => scrolling(&self.scrollers.usb),
+                Page::Settings => scrolling(&self.scrollers.settings),
+                Page::Track => scrolling(&self.scrollers.track),
             }
         };
-        // the track table scrolls by itself; the other pages scroll as a whole
-        let body = if matches!(self.page, Page::Tracks | Page::Review) && self.docked && data.loaded() {
-            div()
-                .flex_1()
-                .min_h_0()
-                .child(
-                    h_resizable("tracks-split")
-                        .child(resizable_panel().child(div().size_full().p_6().pr_3().child(page)))
-                        .child(
-                            resizable_panel().size(px(560.)).size_range(px(400.)..px(1100.)).child(
-                                div()
-                                    .id("docked-track")
-                                    .size_full()
-                                    .overflow_y_scroll()
-                                    .p_4()
-                                    .border_l_1()
-                                    .border_color(cx.theme().border)
-                                    .child(self.track.clone()),
-                            ),
-                        ),
-                )
-                .into_any_element()
-        } else if matches!(self.page, Page::Tracks | Page::Review) {
-            div().flex_1().min_h_0().p_6().child(page).into_any_element()
+        let body = div().flex_1().min_h_0();
+        let body = if track_list && self.docked && data.loaded() {
+            body.child(
+                h_resizable("tracks-split")
+                    .child(resizable_panel().child(div().size_full().p_6().pr_3().child(page)))
+                    .child(
+                        resizable_panel()
+                            .size(px(560.))
+                            .size_range(px(400.)..px(1100.))
+                            .child(scrolling(&self.scrollers.docked_track)),
+                    ),
+            )
+        } else if track_list && data.loaded() {
+            body.p_6().child(page) // the table scrolls by itself
         } else {
-            div()
-                .id(SharedString::from(format!("page-{}", self.page.title())))
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .p_6()
-                .child(page)
-                .into_any_element()
+            body.child(page)
         };
 
         // the title bar (drag to move, double-click to maximize, window buttons), then the app

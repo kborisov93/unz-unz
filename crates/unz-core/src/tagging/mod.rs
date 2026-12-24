@@ -415,7 +415,7 @@ pub fn refresh(conn: &Connection, path: &Path) -> Result<()> {
 
 /// BPM, key and energy from the analysis, written as `settings` say.
 pub fn analysis_changes(a: &Analysis, settings: &Settings) -> Changes {
-    analysis_fields(a.bpm, a.key, Some(a.energy), settings)
+    analysis_fields(a.bpm(), a.key, Some(a.energy), settings)
 }
 
 fn analysis_fields(bpm: Option<f64>, key: Option<Key>, energy: Option<u8>, settings: &Settings) -> Changes {

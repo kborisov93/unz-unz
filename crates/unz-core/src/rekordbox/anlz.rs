@@ -38,15 +38,13 @@ fn scale(value: u8, max: u8) -> u8 {
 }
 
 fn beat_grid(t: &ExportTrack) -> Option<BeatGrid> {
-    let bpm = t.bpm?;
-    let tempo = (bpm * 100.0).round() as u16;
     let beats: Vec<Beat> = t
         .beats()
         .into_iter()
-        .map(|(time, n)| Beat {
-            beat_number: n as u16,
-            tempo,
-            time: ms(time),
+        .map(|b| Beat {
+            beat_number: b.number as u16,
+            tempo: (b.bpm * 100.0).round() as u16,
+            time: ms(b.time_s),
         })
         .collect();
     (!beats.is_empty()).then(|| BeatGrid::new(beats))

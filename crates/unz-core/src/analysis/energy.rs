@@ -81,7 +81,7 @@ mod tests {
 
     #[test]
     fn louder_busier_music_rates_higher() {
-        let quiet = super::super::tempo::tests::techno(122.0, 0.0, 30.0, 22_050);
+        let quiet = super::super::beats::tests::techno(122.0, 0.0, 30.0, 22_050);
         let loud = Mono {
             samples: quiet.samples.iter().map(|x| (x * 3.0).clamp(-1.0, 1.0)).collect(),
             rate: quiet.rate,
