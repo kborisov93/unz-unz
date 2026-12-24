@@ -423,8 +423,29 @@ impl Lane {
     }
 }
 
-/// The analysis lane's work: the spectrum check and analysis of one library
-/// file, else the sound model on one. False when there's nothing to do.
+/// Lets the sound model hear an analysed file. False if there's no model (it couldn't
+/// be downloaded): the file then waits for it.
+fn hear_one(conn: &Connection, settings: &Settings, path: &std::path::Path, errors: &mut Vec<String>) -> bool {
+    let model = step("the sound model", errors, || {
+        crate::sound::model::shared(settings).map(drop)
+    });
+    if model.is_none() {
+        return false;
+    }
+    if step("the sound model", errors, || {
+        crate::sound::process(conn, settings, path)
+    })
+    .is_none()
+    {
+        // don't stumble over the same file again and again
+        let _ = crate::sound::mark_unheard(conn, path);
+    }
+    true
+}
+
+/// The analysis lane's work: the spectrum check and analysis of one library file and
+/// the sound model on it, else the sound model on one it hasn't heard. False when
+/// there's nothing to do.
 fn analyse_one(conn: &Connection, settings: &Settings, errors: &mut Vec<String>) -> bool {
     if (settings.quality.check_downloads || settings.analysis.enabled)
         && let Some(path) = step("analysis", errors, || analysis::next_unprocessed(conn, settings)).flatten()
@@ -446,29 +467,29 @@ fn analyse_one(conn: &Connection, settings: &Settings, errors: &mut Vec<String>)
                 }
                 crate::pipeline::grade_file(conn, settings, &path, report)?;
             }
-            Ok(())
+            Ok(done.analysis.is_some())
         });
-        if done.is_none() {
-            // don't stumble over the same file again and again
-            let _ = analysis::mark_failed(conn, &path, errors.last().map_or("failed", |e| e));
+        match done {
+            // at once, not after the whole library: that takes hours
+            Some(true) if settings.sound.enabled => {
+                hear_one(conn, settings, &path, errors);
+            }
+            Some(_) => {}
+            None => {
+                // don't stumble over the same file again and again
+                let _ = analysis::mark_failed(conn, &path, errors.last().map_or("failed", |e| e));
+            }
         }
         return true;
     }
-    // the sound model, once a file's analysis is through
+    // files analysed earlier, before the model (or this version of it) was there
     if settings.sound.enabled
         && let Some(path) = step("the sound model", errors, || crate::sound::next_unheard(conn)).flatten()
     {
         let Some(_claim) = analysis::claim(&path) else {
             return true;
         };
-        if step("the sound model", errors, || {
-            crate::sound::process(conn, settings, &path)
-        })
-        .is_none()
-        {
-            let _ = crate::sound::mark_unheard(conn, &path);
-        }
-        return true;
+        return hear_one(conn, settings, &path, errors);
     }
     false
 }

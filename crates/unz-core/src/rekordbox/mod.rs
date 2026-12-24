@@ -253,7 +253,7 @@ fn export_track(conn: &Connection, track: &crate::models::Track, path: &Path) ->
             .and_then(|a| a.waveform.as_deref())
             .and_then(Waveform::from_bytes)
             .map(|w| delayed(w, lead_s)),
-        sound_tags: sound_tags(conn, track.id, path),
+        sound_tags: sound_tags(conn, track.id),
         date_added: track
             .imported_at
             .map(|t| t.format("%Y-%m-%d").to_string())
@@ -261,19 +261,14 @@ fn export_track(conn: &Connection, track: &crate::models::Track, path: &Path) ->
     })
 }
 
-/// The track's sound tags that apply, and "Vocal" when the model heard singing.
-fn sound_tags(conn: &Connection, track_id: i64, path: &Path) -> Vec<String> {
-    let mut tags: Vec<String> = crate::sound::tags::of_track(conn, track_id)
+/// The track's sound tags that apply.
+fn sound_tags(conn: &Connection, track_id: i64) -> Vec<String> {
+    crate::sound::tags::of_track(conn, track_id)
         .unwrap_or_default()
         .into_iter()
         .filter(|t| t.applies())
         .map(|t| t.tag)
-        .collect();
-    let heard = crate::sound::stored(conn, &path.to_string_lossy()).ok().flatten();
-    if heard.is_some_and(|h| h.vocal()) {
-        tags.push("Vocal".into());
-    }
-    tags
+        .collect()
 }
 
 /// The comment players show and search: "Energy 7 #hypnotic #peak-time".

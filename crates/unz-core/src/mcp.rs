@@ -174,7 +174,8 @@ fn tools() -> Value {
                             sources (id, kind, url, name, enabled, folder), source_items (source_id, track_id, \
                             raw_title, source_url, meta JSON with channel/uploader), candidates (track_id, \
                             username, filename, score, failed), downloads (track_id, state, error), \
-                            file_analysis (path, bpm, key, energy, styles), search_log (track_id, query, \
+                            file_analysis (path, bpm, key, energy 1-10, styles JSON, sounds JSON with \
+                            acid, breaks, vocal, hoover... and where), search_log (track_id, query, \
                             responses, created_at). PRAGMA table_info(name) shows a table's columns. \
                             The app's settings (app_settings) can't be read: they hold passwords.",
             "inputSchema": {"type": "object", "properties": {

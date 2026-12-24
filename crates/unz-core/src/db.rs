@@ -102,6 +102,10 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("file_analysis", "embedding", "BLOB"),
     // of a beat grid that isn't straight: the time of every bar (see `analysis::grid`)
     ("file_analysis", "grid_bends", "TEXT"),
+    // acid, vocals, a hoover... and where (see `sound::ears`)
+    ("file_analysis", "sounds", "TEXT"),
+    // drum hits per second, for the energy
+    ("file_analysis", "hits", "FLOAT"),
 ];
 
 fn add_missing_columns(conn: &Connection) -> Result<()> {

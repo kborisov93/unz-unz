@@ -510,8 +510,8 @@ impl Render for SettingsPage {
             .child(div().h(px(8.)))
             .child(hint(
                 "Sound: a model (Discogs-EffNet by the Music Technology Group, Barcelona; about 18 MB, \
-                 downloaded once, free for personal use) listens to each track for its style, vocals, and \
-                 what it sounds like, so your own tags (hypnotic, driving, broken beat…) can be suggested \
+                 downloaded once, free for personal use) listens to each track for its style, its energy, \
+                 the sounds in it (acid, breaks, vocals, hoover, piano…) and what it sounds like, so your own tags (hypnotic, driving, broken beat…) can be suggested \
                  for tracks that sound alike.",
                 cx,
             ))

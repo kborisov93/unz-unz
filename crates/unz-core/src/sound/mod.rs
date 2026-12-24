@@ -2,13 +2,15 @@
 //!
 //! - its **style**, one of 400 Discogs styles ("Dub Techno", "Acid House",
 //!   "Broken Beat"...), which replaces the uploader's genre;
-//! - whether it has **vocals**;
+//! - the **sounds** in it: acid, breaks, vocals, a hoover... (see `ears`), and how
+//!   much **energy** it has;
 //! - an **embedding**: 1280 numbers describing the sound. Tracks that sound
 //!   alike have similar numbers, which powers "more like this" and the user's
 //!   own tags, taught by example (see `tags`).
 //!
-//! The worker does one file per tick, after the analysis.
+//! The worker hears each file right after its analysis.
 
+pub mod ears;
 pub mod mel;
 pub mod model;
 pub mod tags;
@@ -19,12 +21,13 @@ use std::sync::LazyLock;
 use anyhow::{Context as _, Result};
 use rusqlite::{Connection, OptionalExtension as _, params};
 
+use self::ears::HeardSound;
 use crate::config::Settings;
 use crate::decode::{Mono, decode_mono};
 use crate::tagging::{self, Changes, Field};
 
 /// Bump when the results would differ, so files are heard again.
-pub const VERSION: i64 = 1;
+pub const VERSION: i64 = 2;
 
 /// At most this many patches per track (about 2 s each, spread over the
 /// whole track): plenty for the average, and quick.
@@ -39,25 +42,19 @@ pub fn clean_style(name: &str) -> &str {
     name.rsplit("---").next().unwrap_or(name)
 }
 
-/// Above this, a track counts as having vocals.
-pub const VOCAL_AT: f32 = 0.6;
-
 /// What the models heard, as stored.
 #[derive(Debug, Clone, Default)]
 pub struct Sound {
     /// The best-fitting styles, best first, clean names, 0-1.
     pub styles: Vec<(String, f32)>,
-    pub voice: Option<f32>,
+    /// Acid, vocals, a hoover...
+    pub sounds: Vec<HeardSound>,
 }
 
 impl Sound {
     /// The style to call the track by.
     pub fn style(&self) -> Option<&str> {
         self.styles.first().map(|(s, _)| s.as_str())
-    }
-
-    pub fn vocal(&self) -> bool {
-        self.voice.is_some_and(|v| v >= VOCAL_AT)
     }
 }
 
@@ -72,7 +69,7 @@ pub fn hear(models: &model::Models, audio: &Mono) -> Result<model::Heard> {
     };
     let every = all.div_ceil(MAX_PATCHES).max(1);
     let (patches, n) = mel::patches(&rows, every);
-    models.hear(&patches, n)
+    models.hear(&patches, n, every as f64 * mel::PATCH_HOP_S)
 }
 
 /// The next analyzed file the models haven't heard. Files of tracks first.
@@ -99,7 +96,7 @@ pub fn from_blob(bytes: &[u8]) -> Vec<f32> {
         .collect()
 }
 
-/// Keeps what was heard: the 10 best styles, the voice and the embedding.
+/// Keeps what was heard: the 10 best styles, the sounds and the embedding.
 fn store(conn: &Connection, path: &str, heard: &model::Heard) -> Result<()> {
     let mut order: Vec<usize> = (0..heard.styles.len()).collect();
     order.sort_by(|&a, &b| heard.styles[b].total_cmp(&heard.styles[a]));
@@ -114,11 +111,11 @@ fn store(conn: &Connection, path: &str, heard: &model::Heard) -> Result<()> {
         })
         .collect();
     conn.execute(
-        "UPDATE file_analysis SET sound_version = ?1, styles = ?2, voice = ?3, embedding = ?4 WHERE path = ?5",
+        "UPDATE file_analysis SET sound_version = ?1, styles = ?2, sounds = ?3, embedding = ?4 WHERE path = ?5",
         params![
             VERSION,
             serde_json::to_string(&top)?,
-            heard.voice as f64,
+            serde_json::to_string(&heard.sounds)?,
             to_blob(&heard.embedding),
             path
         ],
@@ -130,34 +127,72 @@ fn store(conn: &Connection, path: &str, heard: &model::Heard) -> Result<()> {
 pub fn stored(conn: &Connection, path: &str) -> Result<Option<Sound>> {
     let canonical = dunce::canonicalize(path).map(|p| p.to_string_lossy().into_owned());
     let path = canonical.as_deref().unwrap_or(path);
-    let row: Option<(Option<String>, Option<f64>)> = conn
+    let row: Option<(Option<String>, Option<String>, Option<f64>)> = conn
         .query_row(
-            "SELECT styles, voice FROM file_analysis WHERE path = ?1 AND sound_version IS NOT NULL",
+            "SELECT styles, sounds, voice FROM file_analysis WHERE path = ?1 AND sound_version IS NOT NULL",
             [path],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
-    Ok(row.map(|(styles, voice)| parse(styles.as_deref(), voice)))
+    Ok(row.map(|(styles, sounds, voice)| parse(styles.as_deref(), sounds.as_deref(), voice)))
 }
 
-/// From the stored columns.
-pub fn parse(styles: Option<&str>, voice: Option<f64>) -> Sound {
+/// From the stored columns. `voice` is what version 1 knew about singing; it counts
+/// until the file is heard again.
+pub fn parse(styles: Option<&str>, sounds: Option<&str>, voice: Option<f64>) -> Sound {
     let styles: Vec<(String, f32)> = styles
         .and_then(|s| serde_json::from_str::<Vec<(String, f32)>>(s).ok())
         .unwrap_or_default()
         .into_iter()
         .map(|(name, score)| (clean_style(&name).to_string(), score))
         .collect();
-    Sound {
-        styles,
-        voice: voice.map(|v| v as f32),
+    let sounds = match sounds {
+        Some(s) => serde_json::from_str(s).unwrap_or_default(),
+        None => voice
+            .filter(|v| *v >= 0.6)
+            .map(|v| HeardSound {
+                name: ears::VOCAL.to_string(),
+                sure: v as f32,
+                at_s: None,
+            })
+            .into_iter()
+            .collect(),
+    };
+    Sound { styles, sounds }
+}
+
+/// Rates the energy of a file that was both analysed and heard, and stores it (until
+/// then it has the analysis' own, rougher rating). `None` if something is missing.
+pub fn rate_energy(conn: &Connection, path: &Path) -> Result<Option<u8>> {
+    let path = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let key = path.to_string_lossy();
+    let row: Option<(Vec<u8>, f64, f64, Option<f64>)> = conn
+        .query_row(
+            "SELECT embedding, loudness, hits, bpm FROM file_analysis
+             WHERE path = ?1 AND embedding IS NOT NULL AND loudness IS NOT NULL AND hits IS NOT NULL",
+            [&key],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    let Some((embedding, loudness, hits, bpm)) = row else {
+        return Ok(None);
+    };
+    let embedding = from_blob(&embedding);
+    if embedding.len() != model::EMBEDDING {
+        return Ok(None);
     }
+    let energy = ears::energy(&embedding, loudness, hits, bpm);
+    conn.execute(
+        "UPDATE file_analysis SET energy = ?1 WHERE path = ?2",
+        params![energy, key],
+    )?;
+    Ok(Some(energy))
 }
 
 /// Marks a file the model couldn't hear (or crashed on), so it isn't tried again.
 pub fn mark_unheard(conn: &Connection, path: &Path) -> Result<()> {
     conn.execute(
-        "UPDATE file_analysis SET sound_version = ?1, styles = NULL, voice = NULL, embedding = NULL WHERE path = ?2",
+        "UPDATE file_analysis SET sound_version = ?1, styles = NULL, sounds = NULL, voice = NULL, embedding = NULL WHERE path = ?2",
         params![VERSION, path.to_string_lossy()],
     )?;
     Ok(())
@@ -177,7 +212,7 @@ pub fn process(conn: &Connection, settings: &Settings, path: &Path) -> Result<Op
         Err(e) => {
             log::info!("could not hear {}: {e:#}", path.display());
             conn.execute(
-                "UPDATE file_analysis SET sound_version = ?1, styles = NULL, voice = NULL, embedding = NULL
+                "UPDATE file_analysis SET sound_version = ?1, styles = NULL, sounds = NULL, voice = NULL, embedding = NULL
                  WHERE path = ?2",
                 params![VERSION, key],
             )?;
@@ -186,6 +221,11 @@ pub fn process(conn: &Connection, settings: &Settings, path: &Path) -> Result<Op
     };
     store(conn, &key, &heard)?;
     let sound = stored(conn, &key)?.unwrap_or_default();
+    if let Some(energy) = rate_energy(conn, path)?
+        && let Err(e) = tagging::write_energy(conn, settings, path, energy)
+    {
+        log::warn!("could not write the energy into {}: {e:#}", path.display());
+    }
 
     let track = tags::track_of_file(conn, path)?;
     if let Some(track_id) = track {
@@ -212,4 +252,24 @@ pub fn process(conn: &Connection, settings: &Settings, path: &Path) -> Result<Op
         tags::score_track(conn, track_id)?;
     }
     Ok(Some(sound))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_version_1_heard_still_counts() {
+        let old = parse(Some(r#"[["Electronic---Dub Techno",0.5]]"#), None, Some(0.8));
+        assert_eq!(old.style(), Some("Dub Techno"));
+        assert_eq!(old.sounds[0].name, "Vocal");
+        assert!(parse(None, None, Some(0.3)).sounds.is_empty());
+        // heard again: the new ears decide
+        assert!(parse(None, Some("[]"), Some(0.8)).sounds.is_empty());
+        let new = parse(None, Some(r#"[{"name":"Hoover","sure":0.9,"at_s":154.0}]"#), None);
+        assert_eq!(
+            (new.sounds[0].name.as_str(), new.sounds[0].at_s),
+            ("Hoover", Some(154.0))
+        );
+    }
 }

@@ -1,13 +1,12 @@
-//! The two models, run with `tract` (pure Rust, nothing to install):
+//! The model, run with `tract` (pure Rust, nothing to install):
 //!
-//! - **Discogs-EffNet** (Essentia, MTG / Universitat Pompeu Fabra): hears a
-//!   2-second patch and says how much it sounds like each of 400 Discogs
-//!   styles, and gives 1280 numbers describing the sound (an "embedding":
-//!   tracks that sound alike get similar numbers).
-//! - **voice/instrumental**: a small model on those 1280 numbers.
+//! **Discogs-EffNet** (Essentia, MTG / Universitat Pompeu Fabra) hears a
+//! 2-second patch and says how much it sounds like each of 400 Discogs styles, and
+//! gives 1280 numbers describing the sound (an "embedding": tracks that sound alike
+//! get similar numbers). `ears` finds acid, vocals and the like in those.
 //!
-//! They are downloaded on first use to `data/models/` (about 18 MB). Their
-//! licence is CC BY-NC-SA 4.0: free for personal, non-commercial use.
+//! It's downloaded on first use to `data/models/` (about 18 MB). Its licence is CC
+//! BY-NC-SA 4.0: free for personal, non-commercial use.
 
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -18,6 +17,7 @@ use anyhow::{Context as _, Result, bail};
 use sha2::{Digest as _, Sha256};
 use tract_onnx::prelude::*;
 
+use super::ears::{self, HeardSound};
 use super::mel::{BANDS, PATCH};
 use crate::config::Settings;
 
@@ -33,13 +33,7 @@ pub const EFFNET: ModelFile = ModelFile {
     sha256: "a280825b334797cf677939db8cd5762c0392aedd0ca6415dbc1cd083f045e43c",
 };
 
-pub const VOICE: ModelFile = ModelFile {
-    name: "voice_instrumental-discogs-effnet-1.onnx",
-    url: "https://essentia.upf.edu/models/classification-heads/voice_instrumental/voice_instrumental-discogs-effnet-1.onnx",
-    sha256: "20155e4c439714b0c45c08644b73c8e12d9dccb173bd4ab9934bf1e5aee837ca",
-};
-
-pub const FILES: [&ModelFile; 2] = [&EFFNET, &VOICE];
+pub const FILES: [&ModelFile; 1] = [&EFFNET];
 
 /// Numbers in the embedding.
 pub const EMBEDDING: usize = 1280;
@@ -106,10 +100,9 @@ fn load(path: &Path) -> Result<Plan> {
     Ok(model)
 }
 
-/// Both models, ready to run.
+/// The model, ready to run.
 pub struct Models {
     effnet: Plan,
-    voice: Plan,
 }
 
 /// What the models heard in a whole track (averaged over its patches).
@@ -117,8 +110,8 @@ pub struct Models {
 pub struct Heard {
     /// How much each of the 400 styles fits, 0-1.
     pub styles: Vec<f32>,
-    /// How likely there's singing or speech, 0-1.
-    pub voice: f32,
+    /// Acid, vocals, a hoover...
+    pub sounds: Vec<HeardSound>,
     pub embedding: Vec<f32>,
 }
 
@@ -129,12 +122,11 @@ impl Models {
     pub fn load(dir: &Path) -> Result<Models> {
         Ok(Models {
             effnet: load(&dir.join(EFFNET.name))?,
-            voice: load(&dir.join(VOICE.name))?,
         })
     }
 
-    /// Runs the models over `n` patches (see `mel::patches`).
-    pub fn hear(&self, patches: &[f32], n: usize) -> Result<Heard> {
+    /// Runs the model over `n` patches (see `mel::patches`), `step_s` seconds apart.
+    pub fn hear(&self, patches: &[f32], n: usize, step_s: f64) -> Result<Heard> {
         if n == 0 {
             bail!("too short to hear");
         }
@@ -159,13 +151,6 @@ impl Models {
         }
         styles.iter_mut().for_each(|s| *s /= n as f32);
 
-        // voice: the small model on each patch's embedding, averaged
-        let input: Tensor = tract_ndarray::Array2::from_shape_vec((n, EMBEDDING), embeddings.clone())?.into();
-        let out = self.voice.run(tvec!(input.into()))?;
-        let probabilities = out[0].to_plain_array_view::<f32>()?;
-        let probabilities = probabilities.as_slice().context("voice")?;
-        let voice = probabilities.chunks(2).map(|p| p[1]).sum::<f32>() / n as f32;
-
         let mut embedding = vec![0f32; EMBEDDING];
         for row in embeddings.chunks(EMBEDDING) {
             for (sum, v) in embedding.iter_mut().zip(row) {
@@ -175,7 +160,7 @@ impl Models {
         embedding.iter_mut().for_each(|e| *e /= n as f32);
         Ok(Heard {
             styles,
-            voice,
+            sounds: ears::sounds(&embeddings, step_s),
             embedding,
         })
     }

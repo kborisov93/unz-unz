@@ -38,7 +38,8 @@ use waveform::Waveform;
 ///
 /// 2: the beat grid is found by a neural network and the attacks of the drums, and
 /// can bend.
-pub const VERSION: i64 = 2;
+/// 3: keeps the drum hits per second, and rates the energy anew.
+pub const VERSION: i64 = 3;
 
 #[derive(Debug, Clone)]
 pub struct Analysis {
@@ -48,6 +49,7 @@ pub struct Analysis {
     pub key: Option<Key>,
     pub energy: u8,
     pub loudness_db: f64,
+    pub hits_per_second: f64,
     pub waveform: Waveform,
     pub cues: Vec<Cue>,
 }
@@ -62,12 +64,12 @@ impl Analysis {
 pub fn analyze(audio: &Mono, settings: &AnalysisSettings) -> Analysis {
     let factor = ((audio.rate as f64 / 22_050.0).round() as usize).max(1);
     let audio = downsample(audio, factor);
-    let onsets = tempo::onsets(&audio);
+    let hits_per_second = energy::hits_per_second(&tempo::onsets(&audio));
     let grid = beats::find(&audio, settings.bpm_min, settings.bpm_max);
     let key = key::detect(&key::chroma(&audio)).map(|(k, _)| k);
     let loudness_db = energy::loudness_db(&audio);
     let waveform = waveform::compute(&audio);
-    let energy = energy::rating(loudness_db, &onsets, &waveform);
+    let energy = energy::rating(loudness_db, hits_per_second, grid.as_ref().map(|g| g.bpm));
     let cues = grid.as_ref().map(|g| cues::place(&audio, g)).unwrap_or_default();
     Analysis {
         duration_s: audio.duration_s(),
@@ -75,26 +77,28 @@ pub fn analyze(audio: &Mono, settings: &AnalysisSettings) -> Analysis {
         key,
         energy,
         loudness_db,
+        hits_per_second,
         waveform,
         cues,
     }
 }
 
-/// Stores the analysis of a library file, keeping its spectrum check.
-pub fn store(conn: &Connection, path: &Path, a: &Analysis) -> Result<()> {
+/// Stores the analysis of a library file, keeping its spectrum check. If the sound
+/// model has heard the file before, its better energy rating goes into `a`.
+pub fn store(conn: &Connection, path: &Path, a: &mut Analysis) -> Result<()> {
     let path = dunce::canonicalize(path)?;
     let meta = std::fs::metadata(&path)?;
     conn.execute(
         "INSERT INTO file_analysis (path, size, mtime, version, analyzed_at, error, duration_s, bpm, grid_offset_s,
-             key, energy, loudness, waveform, cues, grid_bends)
-         VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+             key, energy, loudness, waveform, cues, grid_bends, hits)
+         VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
          ON CONFLICT(path) DO UPDATE SET
              quality = CASE WHEN size = excluded.size AND mtime = excluded.mtime THEN quality ELSE NULL END,
              size = excluded.size, mtime = excluded.mtime, version = excluded.version,
              analyzed_at = excluded.analyzed_at, error = NULL, duration_s = excluded.duration_s,
              bpm = excluded.bpm, grid_offset_s = excluded.grid_offset_s, key = excluded.key,
              energy = excluded.energy, loudness = excluded.loudness, waveform = excluded.waveform,
-             cues = excluded.cues, grid_bends = excluded.grid_bends",
+             cues = excluded.cues, grid_bends = excluded.grid_bends, hits = excluded.hits",
         params![
             path.to_string_lossy(),
             meta.len() as i64,
@@ -110,8 +114,12 @@ pub fn store(conn: &Connection, path: &Path, a: &Analysis) -> Result<()> {
             a.waveform.to_bytes(),
             serde_json::to_string(&a.cues)?,
             a.grid.as_ref().and_then(BeatGrid::bends_json),
+            a.hits_per_second,
         ],
     )?;
+    if let Some(energy) = crate::sound::rate_energy(conn, &path)? {
+        a.energy = energy;
+    }
     Ok(())
 }
 
@@ -166,8 +174,8 @@ pub fn process(conn: &Connection, path: &Path, settings: &Settings) -> Result<Pr
     };
     let mut done = Processed::default();
     if settings.analysis.enabled {
-        let a = analyze(&audio, &settings.analysis);
-        store(conn, path, &a)?;
+        let mut a = analyze(&audio, &settings.analysis);
+        store(conn, path, &mut a)?;
         done.analysis = Some(a);
     }
     if settings.quality.check_downloads {
@@ -198,8 +206,8 @@ pub fn analyze_decoded(conn: &Connection, settings: &Settings, path: &Path, audi
     if !settings.analysis.enabled {
         return Ok(None);
     }
-    let a = analyze(audio, &settings.analysis);
-    store(conn, path, &a)?;
+    let mut a = analyze(audio, &settings.analysis);
+    store(conn, path, &mut a)?;
     if let Err(e) = crate::tagging::write_analysis(conn, settings, path, &a) {
         log::warn!("could not tag {}: {e:#}", path.display());
     }

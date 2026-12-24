@@ -255,7 +255,13 @@ pub struct Written {
     pub cover: bool,
 }
 
-fn apply(tag: &mut dyn Fields, changes: &Changes, overwrite: bool, had_cover: bool) -> Written {
+fn apply(
+    tag: &mut dyn Fields,
+    changes: &Changes,
+    overwrite: bool,
+    ours: &[(Field, String)],
+    had_cover: bool,
+) -> Written {
     let mut written = Written::default();
     for (field, value) in &changes.fields {
         let value = value.trim();
@@ -264,7 +270,7 @@ fn apply(tag: &mut dyn Fields, changes: &Changes, overwrite: bool, had_cover: bo
         }
         match tag.field(*field).filter(|v| !v.trim().is_empty()) {
             Some(current) if current.trim() == value => {}
-            Some(_) if !overwrite => written.kept.push(*field),
+            Some(current) if !overwrite && !is_ours(ours, *field, &current) => written.kept.push(*field),
             _ => {
                 tag.set_field(*field, value);
                 written.fields.push(*field);
@@ -287,6 +293,12 @@ fn apply(tag: &mut dyn Fields, changes: &Changes, overwrite: bool, had_cover: bo
         written.cover = true;
     }
     written
+}
+
+/// Is this value in the file the one we wrote there earlier?
+fn is_ours(ours: &[(Field, String)], field: Field, current: &str) -> bool {
+    ours.iter()
+        .any(|(f, value)| *f == field && value.trim() == current.trim())
 }
 
 /// The current values of all fields in a file (empty ones left out).
@@ -380,9 +392,14 @@ fn edit(path: &Path, change: &mut dyn FnMut(&mut dyn Fields, bool) -> bool) -> R
 /// Writes `changes` into the file: empty fields always, filled ones only with
 /// `overwrite`. The file is saved only if something changed.
 pub fn write(path: &Path, changes: &Changes, overwrite: bool) -> Result<Written> {
+    write_over(path, changes, overwrite, &[])
+}
+
+/// Like `write`, but values that are still as we wrote them (`ours`) are replaced too.
+fn write_over(path: &Path, changes: &Changes, overwrite: bool, ours: &[(Field, String)]) -> Result<Written> {
     let mut written = Written::default();
     edit(path, &mut |tag, had_cover| {
-        written = apply(tag, changes, overwrite, had_cover);
+        written = apply(tag, changes, overwrite, ours, had_cover);
         !written.fields.is_empty() || written.cover
     })?;
     Ok(written)
@@ -463,28 +480,10 @@ pub fn write_stored_analysis(conn: &Connection, settings: &Settings) -> Result<(
             energy.map(|e| e as u8),
             settings,
         );
-        let written = match write(&path, &changes, settings.tagging.overwrite) {
-            Ok(written) => written,
-            Err(e) => {
-                log::warn!("could not tag {}: {e:#}", path.display());
-                continue;
-            }
-        };
-        if !written.fields.is_empty() {
-            refresh(conn, &path)?;
-            changed += 1;
-        }
-        if let Some(track_id) = track_for_path(conn, &path)? {
-            for (field, value) in &changes.fields {
-                let status = if written.fields.contains(field) {
-                    "written"
-                } else if written.kept.contains(field) {
-                    "kept"
-                } else {
-                    "found"
-                };
-                remember(conn, track_id, *field, value, "analysis", status)?;
-            }
+        match write_fields(conn, settings, &path, &changes, true) {
+            Ok(Some(w)) if !w.fields.is_empty() => changed += 1,
+            Ok(_) => {}
+            Err(e) => log::warn!("could not tag {}: {e:#}", path.display()),
         }
     }
     Ok((changed, seen))
@@ -493,9 +492,43 @@ pub fn write_stored_analysis(conn: &Connection, settings: &Settings) -> Result<(
 /// Writes the analysis into a library file's tags, if the settings allow it,
 /// and records the values for the file's track.
 pub fn write_analysis(conn: &Connection, settings: &Settings, path: &Path, a: &Analysis) -> Result<Option<Written>> {
-    let changes = analysis_changes(a, settings);
-    let written = if settings.tagging.write_analysis && writable(settings, path) {
-        let written = write(path, &changes, settings.tagging.overwrite)?;
+    let allowed = settings.tagging.write_analysis && writable(settings, path);
+    write_fields(conn, settings, path, &analysis_changes(a, settings), allowed)
+}
+
+/// The energy again, once the sound model rated it better than the analysis alone could.
+pub fn write_energy(conn: &Connection, settings: &Settings, path: &Path, energy: u8) -> Result<Option<Written>> {
+    let allowed = settings.tagging.write_analysis && writable(settings, path);
+    let changes = analysis_fields(None, None, Some(energy), settings);
+    write_fields(conn, settings, path, &changes, allowed)
+}
+
+/// Writes what the analysis found (if `allowed`) and records it for the file's track.
+/// A value the analysis wrote earlier makes room for the new one; one that came with
+/// the file, or was changed since, stays (unless the settings say to overwrite).
+fn write_fields(
+    conn: &Connection,
+    settings: &Settings,
+    path: &Path,
+    changes: &Changes,
+    allowed: bool,
+) -> Result<Option<Written>> {
+    let track_id = track_for_path(conn, path)?;
+    let ours: Vec<(Field, String)> = match track_id {
+        Some(id) => conn
+            .prepare(
+                "SELECT field, value FROM track_meta
+                 WHERE track_id = ?1 AND origin = 'analysis' AND status = 'written'",
+            )?
+            .query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .filter_map(|(field, value)| Some((Field::parse(&field)?, value)))
+            .collect(),
+        None => Vec::new(),
+    };
+    let written = if allowed {
+        let written = write_over(path, changes, settings.tagging.overwrite, &ours)?;
         if !written.fields.is_empty() {
             refresh(conn, path)?;
         }
@@ -503,11 +536,13 @@ pub fn write_analysis(conn: &Connection, settings: &Settings, path: &Path, a: &A
     } else {
         None
     };
-    if let Some(track_id) = track_for_path(conn, path)? {
+    if let Some(track_id) = track_id {
         for (field, value) in &changes.fields {
             let status = match &written {
                 Some(w) if w.fields.contains(field) => "written",
                 Some(w) if w.kept.contains(field) => "kept",
+                // already in the file: from us, or did it come with it?
+                Some(_) if is_ours(&ours, *field, value) => "written",
                 _ => "found",
             };
             remember(conn, track_id, *field, value, "analysis", status)?;
@@ -745,6 +780,49 @@ mod tests {
         assert_eq!(write_stored_analysis(&conn, &settings)?, (1, 2));
         let tags = read_fields(&settings.library_dir.join("b.wav"))?;
         assert!(tags.contains(&(Field::Bpm, "128".into())), "{tags:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn the_analysis_replaces_its_own_values_but_not_the_users() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let conn = crate::db::Database::memory()?;
+        let settings = Settings {
+            library_dir: dir.path().join("lib"),
+            ..Default::default()
+        };
+        let path = dunce::canonicalize(testutil::write(
+            &settings.library_dir.join("a.flac"),
+            &testutil::minimal_flac(),
+        ))?;
+        conn.execute(
+            "INSERT INTO tracks (id, key, artist, title, kind, status, attempts, created_at, updated_at, local_path)
+             VALUES (1, 'a|b|', 'Nova Drift', 'Glass Harbour', 'track', 'imported', 0, '2026-12-01 10:00:00', '2026-12-01 10:00:00', ?1)",
+            [path.to_string_lossy()],
+        )?;
+        let energy = || -> Result<String> {
+            let fields = read_fields(&path)?;
+            Ok(fields
+                .into_iter()
+                .find(|(f, _)| *f == Field::Energy)
+                .map(|(_, v)| v)
+                .unwrap_or_default())
+        };
+        write_energy(&conn, &settings, &path, 7)?;
+        assert_eq!(energy()?, "7");
+        // rated the same again, then better: still ours to replace
+        write_energy(&conn, &settings, &path, 7)?;
+        write_energy(&conn, &settings, &path, 4)?;
+        assert_eq!(energy()?, "4");
+        // the user (or Mixed In Key) changed it: theirs stays
+        let theirs = Changes {
+            fields: vec![(Field::Energy, "9".into())],
+            cover: None,
+        };
+        write(&path, &theirs, true)?;
+        write_energy(&conn, &settings, &path, 5)?;
+        write_energy(&conn, &settings, &path, 6)?;
+        assert_eq!(energy()?, "9");
         Ok(())
     }
 }

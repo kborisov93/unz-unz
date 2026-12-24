@@ -164,7 +164,7 @@ enum Command {
     /// Files that sound worse than they should, and the hunt for better versions.
     #[command(subcommand)]
     Quality(QualityCommand),
-    /// What tracks sound like: styles, vocals, your own tags (a model listens).
+    /// What tracks sound like: styles, sounds in them (acid, vocals...), your own tags (a model listens).
     #[command(subcommand)]
     Sound(SoundCommand),
     /// Check audio files for fakes (e.g. a FLAC made from an MP3) by their spectrum.
@@ -1315,7 +1315,11 @@ fn sound_command(conn: &rusqlite::Connection, s: &Settings, cmd: SoundCommand) -
             for &i in order.iter().take(8) {
                 println!("{:5.3}  {}", heard.styles[i], sound::STYLE_NAMES[i]);
             }
-            println!("voice {:.3}   ({:.1} s)", heard.voice, started.elapsed().as_secs_f64());
+            for s in &heard.sounds {
+                let at = s.at_s.unwrap_or_default() as u64;
+                println!("{:5.3}  {} (at {}:{:02})", s.sure, s.name, at / 60, at % 60);
+            }
+            println!("({:.1} s)", started.elapsed().as_secs_f64());
         }
         SoundCommand::Run { limit } => {
             let mut done = 0;
@@ -1326,7 +1330,8 @@ fn sound_command(conn: &rusqlite::Connection, s: &Settings, cmd: SoundCommand) -
                 let what = heard
                     .map(|h| {
                         let styles: Vec<String> = h.styles.iter().take(3).map(|(n, v)| format!("{n} {v:.2}")).collect();
-                        format!("{}{}", styles.join(", "), if h.vocal() { ", vocal" } else { "" })
+                        let sounds = h.sounds.iter().map(|s| s.name.clone());
+                        styles.into_iter().chain(sounds).collect::<Vec<_>>().join(", ")
                     })
                     .unwrap_or_else(|| "couldn't hear it".into());
                 println!("{}: {what}", path.file_name().unwrap_or_default().to_string_lossy());

@@ -1,11 +1,11 @@
 //! Loudness and an "energy" rating from 1 (calm) to 10 (peak time).
 //!
-//! Energy is a rule of thumb, not a measurement: louder, busier (more drum hits
-//! per second) and brighter (more highs) tracks rate higher. It helps sort a
-//! crate; trust your ears over it.
+//! This is the first, rough rating, from what can be measured: how loud the track is,
+//! how many drum hits a second it has, and how fast it is. Club music is all loud and
+//! busy, so that alone can't tell a deep track from a hard one. Once the sound model
+//! has heard the track, `sound::ears::energy` rates it again and that one counts.
 
 use super::tempo::Onsets;
-use super::waveform::Waveform;
 use crate::decode::Mono;
 
 /// Average loudness in dB below full scale, over 400 ms blocks, ignoring
@@ -33,7 +33,7 @@ pub fn loudness_db(audio: &Mono) -> f64 {
 }
 
 /// Drum hits per second: peaks of the onset curve that stand out.
-fn hits_per_second(onsets: &Onsets) -> f64 {
+pub fn hits_per_second(onsets: &Onsets) -> f64 {
     let v = &onsets.values;
     if v.len() < 3 {
         return 0.0;
@@ -48,21 +48,17 @@ fn hits_per_second(onsets: &Onsets) -> f64 {
     hits as f64 / (v.len() as f64 / onsets.fps)
 }
 
-/// 1-10.
-pub fn rating(loudness_db: f64, onsets: &Onsets, waveform: &Waveform) -> u8 {
-    let loud = ((loudness_db + 20.0) / 14.0).clamp(0.0, 1.0); // -20 dB → 0, -6 dB → 1
-    let busy = ((hits_per_second(onsets) - 1.0) / 7.0).clamp(0.0, 1.0);
-    let (mut high, mut all) = (0.0f64, 0.0f64);
-    for s in &waveform.slices {
-        high += s.high as f64;
-        all += (s.low as u32 + s.mid as u32 + s.high as u32) as f64;
-    }
-    let bright = if all > 0.0 {
-        ((high / all - 0.05) / 0.3).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    (1.0 + 9.0 * (0.5 * loud + 0.3 * busy + 0.2 * bright)).round() as u8
+/// 1-10, without the sound model. The weights are fitted to tracks known to be calm or
+/// hard, and spread so that half of a library of club music is above 5.5.
+pub fn rating(loudness_db: f64, hits_per_second: f64, bpm: Option<f64>) -> u8 {
+    let sum = 0.3392 * loudness_db + 0.5906 * hits_per_second + 0.1039 * tempo_for_energy(bpm) - 7.4016;
+    sum.round().clamp(1.0, 10.0) as u8
+}
+
+/// The tempo as the energy ratings take it: beatless counts as slow, and beyond 160
+/// faster isn't more (drum & bass is often felt at half its tempo).
+pub fn tempo_for_energy(bpm: Option<f64>) -> f64 {
+    bpm.unwrap_or(100.0).clamp(85.0, 160.0)
 }
 
 #[cfg(test)]
@@ -87,9 +83,18 @@ mod tests {
             rate: quiet.rate,
         };
         let rate = |a: &Mono| {
-            let o = super::super::tempo::onsets(a);
-            rating(loudness_db(a), &o, &super::super::waveform::compute(a))
+            let hits = hits_per_second(&super::super::tempo::onsets(a));
+            rating(loudness_db(a), hits, Some(122.0))
         };
         assert!(rate(&loud) > rate(&quiet), "{} vs {}", rate(&loud), rate(&quiet));
+    }
+
+    #[test]
+    fn loud_club_tracks_do_not_all_rate_the_same() {
+        // about the calmest, the middle and the hardest tenth of a real library
+        let levels = [(-13.0, 4.0, 118.0), (-10.5, 5.5, 130.0), (-8.5, 6.5, 145.0)]
+            .map(|(db, hits, bpm)| rating(db, hits, Some(bpm)));
+        assert!(levels[0] + 2 <= levels[1] && levels[1] + 2 <= levels[2], "{levels:?}");
+        assert_eq!(rating(-40.0, 0.0, None), 1);
     }
 }

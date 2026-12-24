@@ -281,6 +281,17 @@ impl PlayerBar {
         })
     }
 
+    /// Jumps to a place in the track (`secs` from the start) and plays on from there.
+    pub fn jump(&mut self, secs: f64, cx: &mut Context<Self>) {
+        self.player.seek(secs);
+        self.clock = None;
+        if self.player.paused() {
+            self.player.toggle_pause();
+        }
+        self.tell_covers(cx);
+        cx.notify();
+    }
+
     /// The mouse wheel on the zoomed waveform: closer, or more of the track.
     fn zoomer(cx: &mut Context<Self>) -> Zoom {
         let bar = cx.entity().downgrade();

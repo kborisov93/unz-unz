@@ -205,7 +205,7 @@ impl TrackPage {
             .update(cx, |d, cx| d.change(cx, move |c| sound::tags::forget(c, id, &tag)));
     }
 
-    /// Style, vocals, the user's tags and suggestions, and similar tracks.
+    /// Style, the tags (sounds that were heard, and the user's own) and suggestions, and similar tracks.
     fn sound_panel(&self, cx: &mut Context<Self>) -> Option<Div> {
         let state = self.sound.clone()?;
         let theme = cx.theme().clone();
@@ -223,13 +223,6 @@ impl TrackPage {
                             .child(format!("{:.0}%", v * 100.0)),
                     )
                 });
-                let voice = h.voice.map(|v| {
-                    if v >= sound::VOCAL_AT {
-                        format!("Vocal ({:.0}%)", v * 100.0)
-                    } else {
-                        format!("Instrumental (vocal {:.0}%)", v * 100.0)
-                    }
-                });
                 panel = panel.child(
                     h_flex()
                         .gap_4()
@@ -239,10 +232,9 @@ impl TrackPage {
                                 .w(px(64.))
                                 .text_sm()
                                 .text_color(theme.muted_foreground)
-                                .child("Sounds"),
+                                .child("Style"),
                         )
-                        .children(styles)
-                        .children(voice.map(|v| div().text_sm().text_color(theme.muted_foreground).child(v))),
+                        .children(styles),
                 );
             }
             _ => {
@@ -270,7 +262,7 @@ impl TrackPage {
             )
             .children(applied.iter().map(|t| {
                 let tag = t.tag.clone();
-                let from_genre = t.origin == "genre";
+                let (from_genre, heard) = (t.origin == "genre", t.origin == "heard");
                 h_flex()
                     .gap_1()
                     .pl_2()
@@ -279,17 +271,34 @@ impl TrackPage {
                     .text_color(theme.accent_foreground)
                     .text_sm()
                     .child(t.tag.clone())
+                    // where it's clearest: listen for yourself
+                    .children(t.at_s.map(|at| {
+                        Button::new(SharedString::from(format!("listen-{}", t.tag)))
+                            .label(duration_text(at))
+                            .ghost()
+                            .xsmall()
+                            .tooltip("Play from where it's clearest")
+                            .on_click(cx.listener(move |this, _, window, cx| this.play_at(at, window, cx)))
+                    }))
                     .child(
                         Button::new(SharedString::from(format!("forget-{}", t.tag)))
                             .icon(IconName::X)
                             .ghost()
                             .xsmall()
-                            .tooltip(if from_genre {
+                            .tooltip(if heard {
+                                "It isn't in there (heard by the app)"
+                            } else if from_genre {
                                 "Take it off (it came from the file's genre)"
                             } else {
                                 "Take it off"
                             })
-                            .on_click(cx.listener(move |this, _, _, cx| this.forget_tag(tag.clone(), cx))),
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if heard {
+                                    this.answer_tag(tag.clone(), false, cx);
+                                } else {
+                                    this.forget_tag(tag.clone(), cx);
+                                }
+                            })),
                     )
             }))
             .when(applied.is_empty(), |row| {
@@ -379,8 +388,9 @@ impl TrackPage {
                 })),
         );
         panel = panel.child(div().text_xs().text_color(theme.muted_foreground).child(format!(
-            "Tags learn from examples: after {} tracks, the app suggests it for others that sound alike. \
+            "The app hears {} by itself. Your own tags learn from examples: after {} tracks, the app suggests it for others that sound alike. \
                      Each yes or no teaches it more.",
+            sound::ears::names().map(str::to_lowercase).collect::<Vec<_>>().join(", "),
             sound::tags::MIN_EXAMPLES
         )));
 
@@ -453,6 +463,14 @@ impl TrackPage {
         for (input, value) in values {
             input.update(cx, |s, cx| s.set_value(value, window, cx));
         }
+    }
+
+    /// Plays the track from a place in it (or jumps there, if it's playing).
+    fn play_at(&mut self, secs: f64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.track_id.is_none() || self.player.read(cx).playing() != self.track_id {
+            self.play(window, cx);
+        }
+        self.player.update(cx, |p, cx| p.jump(secs, cx));
     }
 
     fn play(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -5,9 +5,9 @@ Spotify playlists, finds the tracks on Soulseek through [slskd](https://github.c
 copy (lossless: FLAC, AIFF, WAV or ALAC; else MP3 320) and files it into a tagged library.
 Tracks you already have are skipped, and every source gets an .m3u8 playlist for Rekordbox.
 It analyzes and tags the library, keeps looking for a better copy of anything that sounds
-worse than it should, tags each track by how it sounds (style, vocals, and your own tags like
-"hypnotic" or "broken beat", taught by example), and puts it on a USB stick for Pioneer CDJs/XDJs
-with beat grids, keys, cue points and waveforms, without Rekordbox.
+worse than it should, tags each track by how it sounds (style, acid, breaks, vocals, hoover and
+more, and your own tags like "hypnotic" or "broken beat", taught by example), and puts it on a
+USB stick for Pioneer CDJs/XDJs with beat grids, keys, cue points and waveforms, without Rekordbox.
 
 Written in Rust with [GPUI Kit](https://gpui-kit.com). Notes for learning Rust from this code
 are in [docs/learning](docs/learning/README.md).
@@ -136,8 +136,9 @@ The pages:
   - the picture, title, status, and Play / Show in folder / Search again / Ignore;
   - a quality notice when the file sounds worse than it should, with its spectrogram, "Put on USB
     sticks anyway" and "Look for a better version";
-  - **Sound**: the styles the model hears, vocal or instrumental, your sound tags (with ✓/✗ for
-    suggestions, and one-click buttons for tags you already use), and the tracks it sounds like;
+  - **Sound**: the styles the model hears; the sounds in the track (acid, breaks, vocals, hoover…),
+    each with the time where it's clearest, to click and listen; your sound tags (with ✓/✗ for
+    suggestions, and one-click buttons for tags you already use); and the tracks it sounds like;
   - the analysis: BPM, key, energy, the waveform with cues, the cue list;
   - folded: **Tags** (the file's tags and what was found online), **File**, **Where it's from**,
     and **Search and downloads** (fix the parsed title, search with your own words, every file
@@ -297,12 +298,25 @@ a failed download moves on to the next candidate; with none left the track backs
   from the Music Technology Group (Barcelona), listens to each library file in the background
   (a few seconds each; it's downloaded once to `data/models/`, about 18 MB). It gives the track's
   style, one of 400 Discogs styles ("Dub Techno", "Acid House", "Broken Beat"), which replaces
-  the uploader's genre in downloaded files (`[sound] write_genre`); whether it has vocals; and
+  the uploader's genre in downloaded files (`[sound] write_genre`), and
   1280 numbers describing its sound. Tracks with close numbers sound alike: that's "Sounds like"
   on the track page, and how your own tags learn. Tag three tracks "Hypnotic" and the app
   suggests it for tracks that sound like them; each ✓ or ✗ teaches it more. Feel words in the old
   genres ("Techno (Raw / Deep / Hypnotic)") give the first examples. Tags go to Rekordbox and the
   players as `#hashtags` in the comment (searchable on a CDJ).
+- **Sounds in a track** (`sound/ears.rs`): acid, breaks, vocal, robot voice, hoover, reese bass,
+  supersaw, piano, strings and siren are found by small detectors on those 1280 numbers, every
+  few seconds of the track. They learned from synthesized and sampled sounds mixed into real tracks,
+  and from real tracks labelled by hand. On artists they had never heard they found 60% of the acid
+  tracks, 59% of those with breaks and 82% of the vocal ones, and 4-5% of the tracks without got
+  the tag wrongly: they are set to rather miss one.
+  The other sounds are only tested on such mixes. ✗ on the track page removes a wrong one.
+- **Energy**, 1-10: mostly what the model hears (fitted to the mood models of Essentia and to
+  MuQ-MuLan, a large music model, and to tracks known to be calm or hard), plus loudness, drum hits
+  per second and tempo. Before the model has heard a track, or with it switched off, only the last
+  three count. On artists it hadn't learned from, it put a hard track above a calm one in 94% of
+  pairs (the old rating: 85%), and 50% of a random part of a library is at 5-7 instead of 88%. It's
+  relative to club music: 5 is an average track of such a library.
 - **Pictures** (`crates/unz-core/src/artwork.rs`): each track gets a square picture: the file's
   cover, or the picture of the video or upload it came from (YouTube's black bars cut off). A
   downloaded file without a cover gets that picture written in (`[tagging] embed_source_art`).
@@ -349,8 +363,11 @@ the earlier Python version.
 ## License
 
 GPL-3.0-or-later (see `LICENSE`). The Rekordbox export uses [rbox](https://github.com/dylanljones/rbox),
-which is GPL-3.0. The sound models ([Essentia](https://essentia.upf.edu/models.html)'s
-Discogs-EffNet and voice/instrumental) aren't part of this repository; the app downloads them
-on first use. They are licensed CC BY-NC-SA 4.0: free for personal, non-commercial use. The beat
+which is GPL-3.0. The sound model ([Essentia](https://essentia.upf.edu/models.html)'s
+Discogs-EffNet) isn't part of this repository; the app downloads it on first use. It's licensed
+CC BY-NC-SA 4.0: free for personal, non-commercial use. The weights of the detectors and the energy
+(`crates/unz-core/src/sound/ears.bin`) are part of it. They were trained with that model, Essentia's
+mood models (same licence) and [MuQ-MuLan](https://huggingface.co/openmuq/muq-mulan-large)
+(CC BY-NC 4.0), so take them as non-commercial too; no samples or audio are in them. The beat
 model, [Beat This!](https://github.com/CPJKU/beat_this), is built in; its licence is MIT
 (`crates/unz-core/src/analysis/model/LICENSE-beat_this`).

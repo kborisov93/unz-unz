@@ -52,7 +52,9 @@ unz-unz started as a Python program with a web dashboard. It is now a Rust deskt
   written into downloaded files that have none.
 - [x] **Sound** (`sound/`): Essentia's Discogs-EffNet model run in Rust (tract), with the mel
   front end matched to Essentia's. Style (replaces the genre), vocals, "sounds like", and your
-  own tags taught by example, written to the players as #hashtags.
+  own tags taught by example, written to the players as #hashtags. Sounds in a track (acid, breaks,
+  vocal, hoover, reese, supersaw, piano, strings, siren, robot voice) and the energy come from
+  small detectors on the same numbers (`ears.rs`).
 
 ## Next
 
@@ -61,6 +63,9 @@ unz-unz started as a Python program with a web dashboard. It is now a Rust deskt
 - **Mood and feel heads.** Essentia has small models on the same embeddings (danceability,
   mood, "dark/bright", "acoustic/electronic"); each is a few hundred KB and would add ready-made
   tags without examples.
+- **Better ears for the rare sounds.** Hoover, reese, supersaw, piano, strings, siren and robot voice
+  were only tested on mixes. The ✓ and ✗ on real tracks are the examples to train and test them
+  with. Organs and rave stabs were tried and left out: too unsure.
 - **A tag that's mostly one style.** When a tag's examples are mostly one style, suggest the
   other tracks of that style first (and say why).
 - **A real stick in a real player.** Everything is checked by reading it back with two libraries

@@ -89,7 +89,7 @@ pub struct TracksView {
     search: Entity<InputState>,
     table: Entity<TableState<TracksTable>>,
     filter: Filter,
-    /// Only tracks with this sound tag ("Vocal" too).
+    /// Only tracks with this sound tag.
     tag: Option<String>,
     view: ListView,
     /// Small waveforms, by track, with the file they were read from (`None`:
@@ -340,9 +340,6 @@ impl Render for TracksView {
         // the tag filter: every tag on some track, with how many
         let mut counts: BTreeMap<String, usize> = BTreeMap::new();
         for row in snapshot.tracks.iter() {
-            if row.file.sound.vocal() {
-                *counts.entry("Vocal".into()).or_default() += 1;
-            }
             for tag in &row.tags {
                 *counts.entry(tag.clone()).or_default() += 1;
             }
@@ -542,7 +539,7 @@ impl TracksTable {
             return false;
         }
         if let Some(tag) = &self.tag
-            && !has_tag(row, tag)
+            && !row.tags.contains(tag)
         {
             return false;
         }
@@ -555,7 +552,6 @@ impl TracksTable {
             .chain(row.sources.iter().map(String::as_str))
             .chain(row.tags.iter().map(String::as_str))
             .chain(row.file.sound.style())
-            .chain(row.file.sound.vocal().then_some("vocal"))
             .map(fold)
             .collect::<Vec<_>>()
             .join(" ");
@@ -581,14 +577,6 @@ impl TracksTable {
     fn row(&self, row_ix: usize) -> &TrackRow {
         &self.rows[self.visible[row_ix]]
     }
-}
-
-/// Has the track this sound tag? "Vocal" is the model's, the rest the user's.
-fn has_tag(row: &TrackRow, tag: &str) -> bool {
-    if tag == "Vocal" {
-        return row.file.sound.vocal();
-    }
-    row.tags.iter().any(|t| t == tag)
 }
 
 /// A small rounded label for a sound tag.
@@ -819,15 +807,7 @@ impl TableDelegate for TracksTable {
             "tags" => h_flex()
                 .gap_1()
                 .overflow_hidden()
-                .children(
-                    row.file
-                        .sound
-                        .vocal()
-                        .then_some("Vocal")
-                        .into_iter()
-                        .chain(row.tags.iter().map(String::as_str))
-                        .map(|tag| tag_chip(tag, cx)),
-                )
+                .children(row.tags.iter().map(|tag| tag_chip(tag, cx)))
                 .into_any_element(),
             "quality" => h_flex()
                 .gap_1()

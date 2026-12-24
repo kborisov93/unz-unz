@@ -14,8 +14,23 @@ downloads update themselves.
   takes a while; cue points move to the new grid.
 - **The player's waveform scrolls smoothly**, in step with the screen and, on Windows, with
   what you hear. Turn the mouse wheel on it to zoom.
+- **The app hears what's in a track**: acid, breaks, vocals, robot voice, hoover, reese bass,
+  supersaw, piano, strings and sirens. They show as tags in the list, the filter, on the track
+  page and in the comment on USB sticks. Next to each is the time where it's clearest: click it
+  to listen. The ✗ takes it off that track for good. Acid, breaks and vocals were tested on real
+  tracks; the rarer sounds only on mixes made for it, so expect more mistakes there.
+- **An energy rating that tells tracks apart.** It was made of loudness, drum hits and highs, and
+  club music has plenty of all three, so nearly everything got 5 to 7. Now the sound model has
+  the main say, and the scale is spread so that a library of club music fills it from 1 to 10.
+
+### Changed
+- Tracks get their style and sounds right after their analysis. Before, the sound model waited
+  until the whole library was analysed.
+- BPM, key and energy that the app wrote into a file are replaced when a new analysis finds
+  something better. Values from other programs, or changed by you, stay.
 
 ### Fixed
+- If the sound model couldn't be downloaded, tracks were marked as heard and never tried again.
 - **Grids, cues and waveforms of many MP3s were 26 ms early in Rekordbox and on CDJs**
   (files made by the LAME encoder, which is most of them). Export your USB sticks again
   once the new analysis is done.

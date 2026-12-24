@@ -23,6 +23,8 @@ const HOP: usize = 256;
 /// Frames in a patch, and frames between patches (Essentia's defaults).
 pub const PATCH: usize = 128;
 pub const PATCH_HOP: usize = 62;
+/// Seconds between patches.
+pub const PATCH_HOP_S: f64 = (PATCH_HOP * HOP) as f64 / RATE as f64;
 
 /// To 16 kHz.
 pub fn to_16k(audio: &Mono) -> Vec<f32> {

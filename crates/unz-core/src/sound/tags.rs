@@ -11,7 +11,9 @@
 //! - `user`: the user said it fits;
 //! - `no`: the user said it doesn't (an example of what the tag isn't);
 //! - `genre`: the file's old genre said so (counts like `user`);
-//! - `suggested`: the model thinks it fits (with its score).
+//! - `suggested`: the model thinks it fits (with its score);
+//! - `heard`: one of the sounds the app knows by itself (see `ears`). These aren't
+//!   stored here but with the file, and added when tags are read (`with_heard`).
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -19,6 +21,7 @@ use std::path::Path;
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension as _, params};
 
+use super::ears::HeardSound;
 use super::from_blob;
 use super::model::EMBEDDING;
 use crate::db::{format_time, now};
@@ -43,15 +46,17 @@ const MAX_SUGGESTIONS: usize = 30;
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrackTag {
     pub tag: String,
-    /// "user", "no", "genre" or "suggested".
+    /// "user", "no", "genre", "suggested" or "heard".
     pub origin: String,
     pub score: Option<f32>,
+    /// Where in the track it's clearest, for what was heard.
+    pub at_s: Option<f64>,
 }
 
 impl TrackTag {
     /// The tag counts (not a "no", not a mere suggestion).
     pub fn applies(&self) -> bool {
-        self.origin == "user" || self.origin == "genre"
+        matches!(self.origin.as_str(), "user" | "genre" | "heard")
     }
 }
 
@@ -189,6 +194,31 @@ pub fn delete(conn: &Connection, tag: &str) -> Result<()> {
     Ok(())
 }
 
+/// Adds the sounds heard in the file to a track's tags. What the user said about a
+/// sound (or the genre) goes first, a mere suggestion doesn't.
+pub fn with_heard(mut tags: Vec<TrackTag>, heard: &[HeardSound]) -> Vec<TrackTag> {
+    let mut all: Vec<TrackTag> = Vec::new();
+    for sound in heard {
+        let known = tags.iter().position(|t| t.tag.eq_ignore_ascii_case(&sound.name));
+        if let Some(i) = known {
+            if tags[i].origin != "suggested" {
+                continue;
+            }
+            tags.remove(i);
+        }
+        all.push(TrackTag {
+            tag: sound.name.clone(),
+            origin: "heard".into(),
+            score: Some(sound.sure),
+            at_s: sound.at_s,
+        });
+    }
+    // after the user's own, before suggestions and noes
+    let at = tags.iter().position(|t| !t.applies()).unwrap_or(tags.len());
+    tags.splice(at..at, all);
+    tags
+}
+
 /// The tags on a track: the ones that apply first, then suggestions (surest first).
 pub fn of_track(conn: &Connection, track_id: i64) -> Result<Vec<TrackTag>> {
     let mut stmt = conn.prepare(
@@ -200,9 +230,19 @@ pub fn of_track(conn: &Connection, track_id: i64) -> Result<Vec<TrackTag>> {
             tag: r.get(0)?,
             origin: r.get(1)?,
             score: r.get::<_, Option<f64>>(2)?.map(|s| s as f32),
+            at_s: None,
         })
     })?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+    let tags = rows.collect::<rusqlite::Result<_>>()?;
+    let file: Option<String> = conn
+        .query_row("SELECT local_path FROM tracks WHERE id = ?1", [track_id], |r| r.get(0))
+        .optional()?
+        .flatten();
+    let heard = match file {
+        Some(file) => super::stored(conn, &file)?.unwrap_or_default().sounds,
+        None => Vec::new(),
+    };
+    Ok(with_heard(tags, &heard))
 }
 
 /// Every tag, with its counts.
@@ -445,5 +485,32 @@ mod tests {
         let taught = prototype(&yes, &no);
         let like_the_no = [1.0f32, 0.2, 0.0];
         assert!(taught.score(&like_the_no) < plain.score(&like_the_no));
+    }
+
+    #[test]
+    fn heard_sounds_join_the_tags_unless_the_user_said_otherwise() {
+        let tag = |name: &str, origin: &str| TrackTag {
+            tag: name.into(),
+            origin: origin.into(),
+            score: None,
+            at_s: None,
+        };
+        let heard = ["Acid", "Hoover", "Vocal", "Piano"].map(|name| HeardSound {
+            name: name.into(),
+            sure: 0.8,
+            at_s: Some(60.0),
+        });
+        let tags = with_heard(
+            vec![
+                tag("Hypnotic", "user"),
+                tag("acid", "genre"),
+                tag("Piano", "suggested"),
+                tag("Hoover", "no"),
+            ],
+            &heard,
+        );
+        let applying: Vec<_> = tags.iter().filter(|t| t.applies()).map(|t| t.tag.as_str()).collect();
+        assert_eq!(applying, ["Hypnotic", "acid", "Vocal", "Piano"]);
+        assert!(!tags.iter().any(|t| t.origin == "suggested"));
     }
 }

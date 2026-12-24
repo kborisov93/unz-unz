@@ -28,6 +28,7 @@ Read them in order; each takes about five minutes.
 | 18 | [Trusting what comes from outside: callbacks into C, paths and checksums](18-trusting-what-comes-from-outside.md) | the audit fixes |
 | 19 | [Failing without breaking things: undo, `Weak`, and locks you never give back](19-failing-without-breaking-things.md) | the second audit's fixes |
 | 20 | [Milliseconds and pixels: a beat grid that fits, a waveform that glides](20-milliseconds-and-pixels.md) | the new beat grid and the smooth waveform |
+| 21 | [Ears on top of a model: finding a hoover with one multiplication](21-ears-on-top-of-a-model.md) | sounds in a track, and the new energy rating |
 
 ## Running things
 
