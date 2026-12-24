@@ -26,6 +26,7 @@ Read them in order; each takes about five minutes.
 | 16 | [When one step fails: `?`, panics and `catch_unwind`](16-when-one-step-fails.md) | the worker that stopped |
 | 17 | [Threads that share work: lanes, claims and `Drop`](17-threads-that-share-work.md) | analysis in parallel |
 | 18 | [Trusting what comes from outside: callbacks into C, paths and checksums](18-trusting-what-comes-from-outside.md) | the audit fixes |
+| 19 | [Failing without breaking things: undo, `Weak`, and locks you never give back](19-failing-without-breaking-things.md) | the second audit's fixes |
 
 ## Running things
 

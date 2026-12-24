@@ -321,6 +321,7 @@ pub fn read_cover(path: &Path) -> Option<Vec<u8>> {
 /// Opens the file's tag, lets `change` edit it, and saves when it says so.
 /// `change` also learns whether the file already has a cover.
 fn edit(path: &Path, change: &mut dyn FnMut(&mut dyn Fields, bool) -> bool) -> Result<()> {
+    let _writing = crate::library::writing();
     let ext = path
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
@@ -433,7 +434,8 @@ fn analysis_fields(bpm: Option<f64>, key: Option<Key>, energy: Option<u8>, setti
 }
 
 /// Writes the stored analysis of every downloaded file into its tags (for files
-/// analyzed before tagging was switched on). Returns (files changed, files seen).
+/// analyzed before tagging was switched on). A file that can't be written (another
+/// format, damaged) is logged and skipped. Returns (files changed, files seen).
 pub fn write_stored_analysis(conn: &Connection, settings: &Settings) -> Result<(usize, usize)> {
     let mut stmt = conn.prepare(
         "SELECT path, bpm, key, energy FROM file_analysis WHERE version > 0 AND error IS NULL ORDER BY path",
@@ -461,7 +463,13 @@ pub fn write_stored_analysis(conn: &Connection, settings: &Settings) -> Result<(
             energy.map(|e| e as u8),
             settings,
         );
-        let written = write(&path, &changes, settings.tagging.overwrite)?;
+        let written = match write(&path, &changes, settings.tagging.overwrite) {
+            Ok(written) => written,
+            Err(e) => {
+                log::warn!("could not tag {}: {e:#}", path.display());
+                continue;
+            }
+        };
         if !written.fields.is_empty() {
             refresh(conn, &path)?;
             changed += 1;
@@ -714,6 +722,29 @@ mod tests {
             )?;
             assert!(!again.cover, "{name}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn one_file_that_cannot_be_tagged_does_not_stop_the_others() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let conn = crate::db::Database::memory()?;
+        let settings = Settings {
+            library_dir: dir.path().join("lib"),
+            ..Default::default()
+        };
+        // in the order of the list: a format we can't tag, then a WAV
+        for (name, bytes) in [("a.ogg", b"OggS".to_vec()), ("b.wav", testutil::minimal_wav())] {
+            let path = dunce::canonicalize(testutil::write(&settings.library_dir.join(name), &bytes))?;
+            conn.execute(
+                "INSERT INTO file_analysis (path, size, mtime, version, bpm, analyzed_at)
+                 VALUES (?1, 0, 0, 1, 128, '2026-01-01 00:00:00')",
+                [path.to_string_lossy()],
+            )?;
+        }
+        assert_eq!(write_stored_analysis(&conn, &settings)?, (1, 2));
+        let tags = read_fields(&settings.library_dir.join("b.wav"))?;
+        assert!(tags.contains(&(Field::Bpm, "128".into())), "{tags:?}");
         Ok(())
     }
 }

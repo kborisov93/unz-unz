@@ -5,7 +5,7 @@
 use std::fs::File;
 use std::path::Path;
 
-use anyhow::{Context as _, Result, anyhow};
+use anyhow::{Context as _, Result, anyhow, bail};
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{CODEC_TYPE_NULL, DecoderOptions};
 use symphonia::core::errors::Error as DecodeError;
@@ -121,14 +121,26 @@ impl Mono {
     }
 }
 
+/// Room reserved up front at most: 25 minutes at 44.1 kHz (256 MB).
+const RESERVE_SAMPLES: usize = 1 << 26;
+/// Longer than any set (over six hours at 44.1 kHz, 4 GB in memory): a few bytes
+/// of a compressed file can stand for a lot of silence.
+const MAX_SAMPLES: usize = 1 << 30;
+
 /// Reads `path` as mono (left and right averaged) at the file's own rate.
 /// `limit_s` stops early, for checks that only need part of a track.
 pub fn decode_mono(path: &Path, limit_s: Option<f64>) -> Result<Mono> {
     let mut decoder = Decoder::open(path)?;
     let rate = decoder.rate;
     let max = limit_s.map(|s| (s * rate as f64) as usize);
-    let mut samples = Vec::with_capacity(decoder.duration_s.map_or(0, |d| (d * rate as f64) as usize + 1));
+    // The length comes from the file's header, and a damaged one can claim years:
+    // reserve room for it only up to a point, the list grows by itself after that.
+    let claimed = decoder.duration_s.map_or(0, |d| (d * rate as f64) as usize + 1);
+    let mut samples = Vec::with_capacity(claimed.min(RESERVE_SAMPLES));
     while let Some(frames) = decoder.next_frames()? {
+        if samples.len() > MAX_SAMPLES {
+            bail!("{} is too long to analyse", path.display());
+        }
         samples.extend(frames.as_chunks::<2>().0.iter().map(|[l, r]| (l + r) * 0.5));
         if max.is_some_and(|m| samples.len() >= m) {
             samples.truncate(max.unwrap());
@@ -290,5 +302,24 @@ mod tests {
         assert!(rms(&low) > 0.65, "440 Hz should pass: {}", rms(&low));
         let high = downsample(&tone(15_000.0), 2);
         assert!(rms(&high) < 0.02, "15 kHz should be gone: {}", rms(&high));
+    }
+
+    #[test]
+    fn a_length_the_header_makes_up_reserves_no_memory() -> Result<()> {
+        // an MP3 of one second whose Xing header claims 4 billion frames (3.5 years)
+        let mut mp3 = crate::testutil::minimal_mp3();
+        mp3[36..40].copy_from_slice(b"Xing");
+        mp3[40..44].copy_from_slice(&1u32.to_be_bytes()); // "the number of frames follows"
+        mp3[44..48].copy_from_slice(&u32::MAX.to_be_bytes());
+        let dir = tempfile::tempdir()?;
+        let path = crate::testutil::write(&dir.path().join("x.mp3"), &mp3);
+        assert!(
+            Decoder::open(&path)?.duration_s.unwrap() > 1e8,
+            "the header is believed"
+        );
+        let audio = decode_mono(&path, None)?;
+        assert!(audio.duration_s() < 2.0);
+        assert!(audio.samples.capacity() <= RESERVE_SAMPLES);
+        Ok(())
     }
 }

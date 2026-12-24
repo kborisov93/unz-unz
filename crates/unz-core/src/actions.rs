@@ -343,8 +343,32 @@ pub fn library_stats(conn: &Connection) -> Result<(i64, Vec<(String, i64)>)> {
 
 // ------------------------------------------------------------ track actions
 
+/// Gives up the track's running download, before something else is done with the
+/// track. The file counts as failed, so the next search picks another one. The
+/// worker tells slskd (`Pipeline::poll_downloads`): `finished_at` is empty till then.
+fn stop_downloads(conn: &Connection, track_id: i64) -> Result<()> {
+    const RUNNING: &str = "track_id = ?1 AND state IN ('queued', 'in_progress')";
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        &format!(
+            "UPDATE candidates SET failed = 1, fail_reason = 'you stopped this download'
+             WHERE id IN (SELECT candidate_id FROM downloads WHERE {RUNNING})"
+        ),
+        [track_id],
+    )?;
+    tx.execute(
+        &format!(
+            "UPDATE downloads SET state = 'cancelled', finished_at = NULL, error = 'stopped by you' WHERE {RUNNING}"
+        ),
+        [track_id],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
 /// Search and download it even though a copy is already in the library.
 pub fn download_anyway(conn: &Connection, track_id: i64) -> Result<()> {
+    stop_downloads(conn, track_id)?;
     conn.execute(
         "UPDATE tracks SET force_download = 1, status = 'new', next_attempt_at = NULL, error = NULL, attempts = 0,
              local_path = NULL, quality_grade = NULL, quality_search = NULL, updated_at = ?1 WHERE id = ?2",
@@ -388,12 +412,15 @@ pub fn accept_quality(conn: &Connection, track_id: i64, accepted: bool) -> Resul
 }
 
 pub fn ignore(conn: &Connection, track_id: i64) -> Result<()> {
+    stop_downloads(conn, track_id)?;
     crate::store::set_status(conn, track_id, TrackStatus::Ignored)
 }
 
 /// Search again now, ahead of the queue. `query`: `None` keeps the search words as
 /// they are, `Some("")` goes back to the automatic ones, other text replaces them.
+/// A download that's running is given up for it.
 pub fn search_again(conn: &Connection, track_id: i64, query: Option<&str>) -> Result<()> {
+    stop_downloads(conn, track_id)?;
     conn.execute(
         "UPDATE tracks SET status = 'new', next_attempt_at = NULL, error = NULL, attempts = 0, updated_at = ?1
          WHERE id = ?2",
@@ -416,6 +443,7 @@ pub fn edit_track(conn: &Connection, track_id: i64, artist: &str, title: &str, m
         bail!("the artist and the title can't be empty");
     }
     let mix = Some(mix.trim()).filter(|m| !m.is_empty());
+    stop_downloads(conn, track_id)?; // it was found under the wrong name
     conn.execute(
         "UPDATE tracks SET artist = ?1, title = ?2, mix = ?3, status = 'new', next_attempt_at = NULL, error = NULL,
              kind = 'track', updated_at = ?4 WHERE id = ?5",

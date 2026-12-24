@@ -220,7 +220,8 @@ pub fn unescape(text: &str) -> String {
     while let Some(at) = rest.find('&') {
         out.push_str(&rest[..at]);
         rest = &rest[at..];
-        let Some(end) = rest[..rest.len().min(12)].find(';') else {
+        // in bytes: 12 bytes on can be the middle of an "é", where a text can't be cut
+        let Some(end) = rest.bytes().take(12).position(|b| b == b';') else {
             out.push('&');
             rest = &rest[1..];
             continue;
@@ -513,6 +514,7 @@ impl Fetcher for BandcampFetcher {
         Ok(FetchResult {
             name: Some(name),
             items: out,
+            partial: false,
         })
     }
 }
@@ -710,5 +712,17 @@ mod tests {
             unescape("{&quot;a&quot;: &#39;x&#x27; &amp; &lt;b&gt; &bogus; &}"),
             "{\"a\": 'x' & <b> &bogus; &}"
         );
+    }
+
+    #[test]
+    fn unescapes_next_to_letters_of_any_alphabet() {
+        for (text, want) in [
+            ("{&quot;title&quot;:&quot;Avancé&quot;}", r#"{"title":"Avancé"}"#),
+            ("R&amp;B Größe & Ünal", "R&B Größe & Ünal"),
+            ("A &amp; БГ група &#1041;&#x411;", "A & БГ група ББ"),
+            ("&ééééééé;", "&ééééééé;"),
+        ] {
+            assert_eq!(unescape(text), want);
+        }
     }
 }

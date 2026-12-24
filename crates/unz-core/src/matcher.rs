@@ -234,6 +234,36 @@ fn peer_score(r: &SearchResponse) -> f64 {
     slot + queue + speed
 }
 
+// between the artists of one track: "Dub Pistols & Kesta", "Edit Select x Tomo"
+re!(
+    ARTIST_SEPARATOR,
+    r"(?i)\s*(?:[,;&+/]|\b(?:and|vs|x|feat|ft|featuring|with)\b)\.?\s*"
+);
+
+/// The file name without the wanted title and artist, where those contain a mix
+/// word themselves: "Quadrant Dub" and "Edit Select" are names, not mixes. Each
+/// is taken out once and only as a whole, so "Quadrant Dub (Dub Mix)" still
+/// shows its mix.
+fn without_own_mix_words(want: &Want, name: &str) -> String {
+    let title = FEAT_RE.replace_all(&want.title, "").into_owned();
+    let titles = vec![fold(&title), fold(&BRACKETS.replace_all(&title, ""))];
+    let mut artists = vec![fold(&want.artist), fold(&FEAT_RE.replace_all(&want.artist, ""))];
+    artists.extend(ARTIST_SEPARATOR.split(&want.artist).map(fold));
+
+    let mut left = format!(" {name} ");
+    for spellings in [titles, artists] {
+        // the first spelling that's there; the full one comes first
+        let found = spellings
+            .iter()
+            .filter(|s| MIX_RE.is_match(s) || SOFT_MIX.is_match(s))
+            .find_map(|s| Some((left.find(&format!(" {s} "))?, s.len())));
+        if let Some((at, len)) = found {
+            left.replace_range(at + 1..at + 1 + len, "-");
+        }
+    }
+    left.trim().to_string()
+}
+
 /// 0-1 for the mix, or why it's the wrong one. `name` is the folded file name.
 fn mix_check(want: &Want, name: &str) -> Result<f64, String> {
     if let Some(mix) = &want.mix {
@@ -253,6 +283,7 @@ fn mix_check(want: &Want, name: &str) -> Result<f64, String> {
             Err(format!("mix '{mix}' not in file name"))
         };
     }
+    let name = &without_own_mix_words(want, name);
     let stripped = NEUTRAL_MIX.replace_all(name, " ");
     if MIX_RE.is_match(&stripped) {
         return Err("file is a remix/edit, the original was wanted".into());
@@ -363,4 +394,69 @@ pub fn rank<'a>(want: &Want, responses: &'a [SearchResponse], formats: &Formats)
     // accepted before rejected, then by score; a stable sort keeps ties in search order
     out.sort_by(|a, b| (b.ok(), b.score).partial_cmp(&(a.ok(), a.score)).unwrap());
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Why `file` is rejected for this track; `None` if it's accepted.
+    fn reject(artist: &str, title: &str, file: &str) -> Option<String> {
+        let want = Want {
+            artist: artist.into(),
+            title: title.into(),
+            mix: None,
+            duration_s: Some(300.0),
+        };
+        let response = SearchResponse {
+            files: vec![SearchFile {
+                filename: format!("@@x\\Music\\{file}.flac"),
+                length: Some(300),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        score_file(&want, &response, &response.files[0], &Formats::default()).reject
+    }
+
+    #[test]
+    fn mix_words_in_the_wanted_names_are_no_mix() {
+        for (artist, title, file) in [
+            ("Basic Channel", "Quadrant Dub", "Basic Channel - Quadrant Dub"),
+            ("Basic Channel", "Quadrant Dub", "02 - Quadrant Dub (Original Mix)"),
+            ("Edit Select", "Asperity", "Edit Select - Asperity"),
+            ("Dub Pistols & Kesta", "Mucky Weekend", "Dub Pistols - Mucky Weekend"),
+            ("Artist", "The Flip", "Artist - The Flip"),
+            (
+                "Lindqvist",
+                "Slowburn (Radio Edit)",
+                "Mara Lindqvist - Slowburn (Radio Edit)",
+            ),
+        ] {
+            let folder = format!("{artist}\\{file}"); // the artist may be only in the folder
+            assert_eq!(reject(artist, title, &folder), None, "{artist} - {title}: {file}");
+        }
+    }
+
+    #[test]
+    fn other_mixes_of_such_tracks_are_still_rejected() {
+        for (artist, title, file) in [
+            (
+                "Basic Channel",
+                "Quadrant Dub",
+                "Basic Channel - Quadrant Dub (Kesta Remix)",
+            ),
+            (
+                "Basic Channel",
+                "Quadrant Dub",
+                "Basic Channel - Quadrant Dub (Dub Mix)",
+            ),
+            ("Edit Select", "Asperity", "Edit Select - Asperity (Edit Select Remix)"),
+            ("Edit Select", "Asperity", "Edit Select\\Asperity (Edit)"),
+            ("Kesta", "Lowfield", "Kesta - Lowfield (Dub)"),
+        ] {
+            let why = reject(artist, title, file).unwrap_or_default();
+            assert!(why.contains("remix/edit"), "{artist} - {title}: {file}: {why:?}");
+        }
+    }
 }

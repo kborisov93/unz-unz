@@ -647,7 +647,7 @@ fn source(conn: &Connection, cmd: SourceCommand) -> Result<i32> {
 fn sync_sources(db: &Database, s: &Settings, only: Option<i64>) -> Result<i32> {
     let yt_dlp = YtDlp::ensure()?;
     eprintln!("Syncing…");
-    let outcomes = sync::sync_all(&mut db.connect()?, only, &yt_dlp, &s.bandcamp)?;
+    let outcomes = sync::sync_all(&mut db.connect()?, only, &yt_dlp, &s.bandcamp, &|| false)?;
     if outcomes.is_empty() {
         bail!("no sources; add one with: unz source add <url>");
     }
@@ -770,8 +770,7 @@ fn run_worker(db: Database, base: Settings) -> Result<i32> {
     let flag = stop.clone();
     ctrlc::set_handler(move || flag.store(true, Ordering::Relaxed)).context("catching Ctrl+C")?;
     let manager = SlskdManager::new(db.clone(), base.clone());
-    let starting = manager.clone();
-    std::thread::spawn(move || starting.run());
+    manager.watch();
     let worker = Worker::spawn(db, base, Some(manager.clone()));
     println!("Running; press Ctrl+C to stop.");
     let mut last = String::new();
@@ -785,8 +784,9 @@ fn run_worker(db: Database, base: Settings) -> Result<i32> {
         std::thread::sleep(Duration::from_millis(300));
     }
     println!("Stopping…");
-    drop(worker); // finishes its step first
-    drop(manager); // stops our slskd
+    worker.ask_to_stop();
+    manager.shut_down(); // stops our slskd, and with it a search in progress
+    worker.stop_within(Duration::from_secs(15)); // finishes its step
     Ok(0)
 }
 

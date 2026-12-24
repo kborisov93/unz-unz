@@ -4,6 +4,36 @@ What changed in each version of unz-unz. The downloads are on the
 [Releases](https://github.com/kborisov93/unz-unz/releases) page; the Windows and Mac
 downloads update themselves.
 
+## 0.1.4 (not released yet)
+
+### Fixed
+- **Opening the app without internet emptied your YouTube and SoundCloud sources** until
+  the next good sync. A list that can't be read is now an error and changes nothing, and
+  it's tried again after 10 minutes instead of 6 hours.
+- **A Soulseek outage no longer costs tracks their files.** Every file found for a waiting
+  track was marked as failed while Soulseek couldn't be reached. Now downloads just wait.
+  The app also starts the Soulseek client again when it stops or couldn't be started.
+- **Tracks with "Dub", "Edit", "Mix", "Flip" or "Version" in the artist or title** (such
+  as "Quadrant Dub") were never found: every file was taken for a remix. Tracks that
+  weren't found because of this are found at their next search.
+- **A USB export that fails or is interrupted** leaves the library that was on the stick,
+  and a first export cut short simply goes on next time.
+- "Search again", "Ignore" or a corrected title during a download stops that download.
+  Before, the app forgot about it while it went on.
+- A damaged audio file can't crash the app any more, and a download that can't be filed
+  (its folder is on a drive that isn't there) doesn't hold up the others.
+- "Look for better" works for tracks that were already in your library. Your own file
+  stays where it is.
+- Closing the window doesn't freeze while a sync or search is running.
+- Two sources with the same name get a playlist file each ("Likes", "Likes (2)").
+- Covers missed while offline are fetched later, and the Waveforms view shows new tracks
+  as soon as they're analysed.
+- Bandcamp pages with accented or non-Latin titles could stop the whole sync.
+- An update replaces both programs or neither, also while an assistant uses `unz mcp`.
+- Renaming a file only from lower to upper case on Windows doesn't add "(2)".
+- Deleted files don't hold up the analysis of others, and one file that can't be tagged
+  doesn't stop the rest.
+
 ## 0.1.3 (2026-12-16)
 
 ### Faster

@@ -72,14 +72,18 @@ fn urls(url: &str) -> Vec<String> {
     vec![url.to_string()]
 }
 
-/// The next track that has a file or a picture link but hasn't been looked at.
+/// When a site couldn't be reached, how long until its picture is asked for again.
+const RETRY_AFTER_H: i64 = 6;
+
+/// The next track that has a file or a picture link but hasn't been looked at, or
+/// whose site couldn't be reached some hours ago.
 pub fn next_without_art(conn: &Connection) -> Result<Option<i64>> {
     Ok(conn
         .query_row(
-            "SELECT id FROM tracks WHERE art_at IS NULL
+            "SELECT id FROM tracks WHERE (art_at IS NULL OR art_retry_at <= ?1)
                AND (local_path IS NOT NULL OR coalesce(artwork_url, '') != '')
-             ORDER BY (local_path IS NULL), id DESC LIMIT 1",
-            [],
+             ORDER BY (art_at IS NOT NULL), (local_path IS NULL), id DESC LIMIT 1",
+            [format_time(now())],
             |r| r.get(0),
         )
         .optional()?)
@@ -88,28 +92,46 @@ pub fn next_without_art(conn: &Connection) -> Result<Option<i64>> {
 /// Makes a track's picture: the file's cover first, else the source's picture
 /// (which is also written into a file that has no cover, when allowed).
 /// Remembers that it looked, so a track without any picture isn't asked again
-/// until its file changes.
+/// until its file changes; when the site couldn't be reached, that's an error, and
+/// it's asked again some hours later.
 pub fn fill(conn: &Connection, settings: &Settings, web: &dyn Web, track_id: i64) -> Result<Option<PathBuf>> {
-    let (local, url): (Option<String>, Option<String>) = conn.query_row(
-        "SELECT local_path, artwork_url FROM tracks WHERE id = ?1",
+    let (local, url, retry): (Option<String>, Option<String>, bool) = conn.query_row(
+        "SELECT local_path, artwork_url, art_at IS NOT NULL AND art_retry_at IS NOT NULL FROM tracks WHERE id = ?1",
         [track_id],
-        |r| Ok((r.get(0)?, r.get(1)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     conn.execute(
-        "UPDATE tracks SET art_at = ?1 WHERE id = ?2",
+        "UPDATE tracks SET art_at = ?1, art_retry_at = NULL WHERE id = ?2",
         params![format_time(now()), track_id],
     )?;
+    if retry && let Some(have) = existing(&settings.data_dir(), track_id) {
+        return Ok(Some(have));
+    }
     let file = local.map(PathBuf::from).filter(|p| p.is_file());
     let cover = file.as_deref().and_then(tagging::read_cover);
     let (picture, from_site) = match cover {
         Some(bytes) => (Some(bytes), false),
         None => {
             let mut got = None;
+            let mut unreachable = None;
             for u in url.iter().filter(|u| !u.is_empty()).flat_map(|u| urls(u)) {
-                if let Ok(Some(bytes)) = web.get(&u) {
-                    got = Some(bytes);
-                    break;
+                match web.get(&u) {
+                    Ok(Some(bytes)) => {
+                        got = Some(bytes);
+                        break;
+                    }
+                    Ok(None) => {}
+                    Err(e) => unreachable = Some(e),
                 }
+            }
+            if got.is_none()
+                && let Some(e) = unreachable
+            {
+                conn.execute(
+                    "UPDATE tracks SET art_retry_at = ?1 WHERE id = ?2",
+                    params![format_time(now() + chrono::TimeDelta::hours(RETRY_AFTER_H)), track_id],
+                )?;
+                return Err(e);
             }
             (got, true)
         }
@@ -198,6 +220,34 @@ mod tests {
         let made = fill(&conn, &settings, &OnePicture(letterboxed()), id)?.expect("a picture");
         assert_eq!(made, path(dir.path(), id));
         assert_eq!(existing(dir.path(), id), Some(made));
+        assert_eq!(next_without_art(&conn)?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_site_that_cannot_be_reached_is_asked_again_later() -> Result<()> {
+        struct Offline;
+        impl Web for Offline {
+            fn get(&self, _: &str) -> Result<Option<Vec<u8>>> {
+                anyhow::bail!("no internet")
+            }
+        }
+        let dir = tempfile::tempdir()?;
+        let conn = Database::memory()?;
+        let id = rows::track(&conn, "Kesta", "Lowfield", None, None);
+        conn.execute(
+            "UPDATE tracks SET artwork_url = 'https://example.com/hqdefault.jpg'",
+            [],
+        )?;
+        let settings = Settings {
+            db_path: dir.path().join("unz.db"),
+            ..Default::default()
+        };
+        assert!(fill(&conn, &settings, &Offline, id).is_err());
+        assert_eq!(next_without_art(&conn)?, None, "not again at once");
+        conn.execute("UPDATE tracks SET art_retry_at = '2026-01-01 00:00:00.000000'", [])?; // hours later
+        assert_eq!(next_without_art(&conn)?, Some(id));
+        assert!(fill(&conn, &settings, &OnePicture(letterboxed()), id)?.is_some());
         assert_eq!(next_without_art(&conn)?, None);
         Ok(())
     }

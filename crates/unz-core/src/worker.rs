@@ -34,6 +34,16 @@ use crate::sources::YtDlp;
 use crate::sync::sync_all;
 use crate::tagging::{self, online};
 
+/// Minutes until the next sync. After one where no source could be read (the
+/// app was opened before the network was there) it's sooner than usual: 10
+/// minutes, then 20, 40... up to the usual time.
+fn sync_interval(usual: u32, failed: u32) -> u32 {
+    match failed {
+        0 => usual,
+        n => usual.min(10 << (n - 1).min(10)),
+    }
+}
+
 /// What the worker is doing, for the window.
 #[derive(Debug, Clone, Default)]
 pub struct WorkerState {
@@ -155,11 +165,38 @@ impl Worker {
     }
 }
 
+impl Worker {
+    /// Tells the threads to stop, without waiting for them.
+    pub fn ask_to_stop(&self) {
+        *self.control.stop.lock().unwrap() = true;
+        self.control.wake_up();
+    }
+
+    /// Stops the threads for the program to end: waits for them at most
+    /// `patience`. One in the middle of something long (a list being synced, a
+    /// download of the sound model) is left behind, to end with the program; it
+    /// can't be cut off while it writes a music file (`library::no_more_writing`),
+    /// and SQLite undoes what a thread didn't finish. Nothing may write music
+    /// files after this.
+    pub fn stop_within(mut self, patience: Duration) {
+        self.ask_to_stop();
+        let threads = std::mem::take(&mut self.threads);
+        let deadline = Instant::now() + patience;
+        while threads.iter().any(|t| !t.is_finished()) {
+            if Instant::now() >= deadline {
+                log::info!("closing without waiting for the work in progress");
+                crate::library::no_more_writing();
+                return;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
 impl Drop for Worker {
     /// Stops the thread and waits for it: at most until the current network call returns.
     fn drop(&mut self) {
-        *self.control.stop.lock().unwrap() = true;
-        self.control.wake_up();
+        self.ask_to_stop();
         for thread in self.threads.drain(..) {
             let _ = thread.join();
         }
@@ -176,6 +213,8 @@ fn run(
     let mut pipeline: Option<Pipeline<SlskdClient>> = None;
     let mut slskd_key = (String::new(), String::new());
     let (mut last_sync, mut last_scan): (Option<Instant>, Option<Instant>) = (None, None);
+    // how often in a row no source could be read (offline?)
+    let mut failed_syncs = 0;
     let mut tick_s = base.worker.tick_s;
     // the library as of slskd's last share scan (files, newest id), and when that was
     let mut shared_library: Option<(i64, i64)> = None;
@@ -191,9 +230,12 @@ fn run(
             let key = (settings.slskd.url.clone(), settings.slskd.api_key.clone());
             if pipeline.is_none() || key != slskd_key {
                 let client = SlskdClient::new(&key.0, &key.1);
-                let sleeper = control.clone();
-                pipeline =
-                    Some(Pipeline::new(db.connect()?, client, settings.clone()).with_sleep(move |d| sleeper.sleep(d)));
+                let (sleeper, stop) = (control.clone(), control.clone());
+                pipeline = Some(
+                    Pipeline::new(db.connect()?, client, settings.clone())
+                        .with_sleep(move |d| sleeper.sleep(d))
+                        .with_stop(move || stop.stopped()),
+                );
                 slskd_key = key;
                 // this thread runs the searches, so none is in progress right now
                 let recovered = pipeline.as_ref().unwrap().recover_interrupted_searches()?;
@@ -240,12 +282,19 @@ fn run(
                 });
             }
 
-            let sync_due = !settings.worker.sync_paused && due(last_sync, settings.worker.sync_interval_min);
+            let interval = sync_interval(settings.worker.sync_interval_min, failed_syncs);
+            let sync_due = !settings.worker.sync_paused && due(last_sync, interval);
             if control.sync_requested.swap(false, Ordering::Relaxed) || sync_due {
                 last_sync = Some(Instant::now());
+                failed_syncs += 1; // until one worked
                 step("syncing the sources", &mut errors, || {
                     let yt_dlp = YtDlp::ensure()?;
-                    for outcome in sync_all(pipe.conn_mut(), None, &yt_dlp, &settings.bandcamp)? {
+                    let stopped = || control.stopped();
+                    let outcomes = sync_all(pipe.conn_mut(), None, &yt_dlp, &settings.bandcamp, &stopped)?;
+                    if outcomes.is_empty() || outcomes.iter().any(|o| o.result.is_ok()) {
+                        failed_syncs = 0;
+                    }
+                    for outcome in outcomes {
                         match outcome.result {
                             Err(e) => log::warn!("sync {} failed: {e}", outcome.label),
                             Ok(r) if r.new_items > 0 => {
@@ -469,22 +518,11 @@ fn look_up_one(
 /// Runs one step of the worker's round. An error, or a crash (a panic) anywhere
 /// inside, is logged and added to `errors` for the window; the round goes on.
 fn step<T>(name: &str, errors: &mut Vec<String>, f: impl FnOnce() -> Result<T>) -> Option<T> {
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
-        Ok(Ok(value)) => Some(value),
-        Ok(Err(e)) => {
+    match crate::no_panic(f) {
+        Ok(value) => Some(value),
+        Err(e) => {
             let message = format!("{name}: {e:#}");
             log::warn!("worker: {message}");
-            errors.push(message);
-            None
-        }
-        Err(panic) => {
-            let what = panic
-                .downcast_ref::<&str>()
-                .map(|s| s.to_string())
-                .or_else(|| panic.downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "unknown".into());
-            let message = format!("{name} crashed: {what}");
-            log::error!("worker: {message}");
             errors.push(message);
             None
         }
@@ -517,6 +555,34 @@ mod tests {
         assert!(state.running && state.sync_paused && state.downloads_paused);
         assert_eq!(state.library_files, Some(0));
         drop(worker); // must not wait for the 60 s tick
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_failed_sync_is_tried_again_sooner() {
+        let next: Vec<u32> = (0..8).map(|failed| sync_interval(360, failed)).collect();
+        assert_eq!(next, [360, 10, 20, 40, 80, 160, 320, 360]);
+        assert_eq!(sync_interval(5, 1), 5);
+    }
+
+    #[test]
+    fn closing_waits_for_work_that_ends_soon() {
+        let control = Arc::new(Control::default());
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let worker = Worker {
+            state: Arc::default(),
+            control: control.clone(),
+            // a thread that's busy with something that can't be interrupted
+            threads: vec![thread::spawn(move || {
+                let _ = wait.recv();
+            })],
+        };
+        let started = Instant::now();
+        // (with work left at the end, see tests/closing.rs: it ends all writing, for other tests too)
+        worker.ask_to_stop();
+        assert!(control.stopped());
+        release.send(()).unwrap();
+        worker.stop_within(Duration::from_secs(30));
         assert!(started.elapsed() < Duration::from_secs(10));
     }
 

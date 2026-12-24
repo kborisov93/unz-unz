@@ -93,6 +93,8 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("file_analysis", "steep", "BOOLEAN"),
     // when the track's picture was made (see `artwork`)
     ("tracks", "art_at", "VARCHAR"),
+    // when to ask again, if the picture's site couldn't be reached
+    ("tracks", "art_retry_at", "VARCHAR"),
     // what the sound model heard (see `sound`)
     ("file_analysis", "sound_version", "INTEGER"),
     ("file_analysis", "styles", "TEXT"),
@@ -109,6 +111,14 @@ fn add_missing_columns(conn: &Connection) -> Result<()> {
         if !have.iter().any(|c| c == column) {
             conn.execute_batch(&format!("ALTER TABLE \"{table}\" ADD COLUMN \"{column}\" {decl}"))?;
             log::info!("db: added column {table}.{column}");
+            if *column == "art_retry_at" {
+                // before, a picture missed while offline was never asked for again: look
+                // once more at all that have a link (those that have a picture are skipped)
+                conn.execute(
+                    "UPDATE tracks SET art_retry_at = art_at WHERE coalesce(artwork_url, '') != ''",
+                    [],
+                )?;
+            }
         }
     }
     Ok(())
@@ -333,13 +343,23 @@ mod tests {
              name VARCHAR, enabled BOOLEAN NOT NULL, last_synced_at DATETIME, created_at DATETIME NOT NULL,
              PRIMARY KEY (id), UNIQUE (url));",
         )?;
+        // and one from before pictures were asked for again
+        let before = dir.join("before.db");
+        let conn = Database::open(&before)?.connect()?;
+        let id = crate::testutil::rows::track(&conn, "Kesta", "Lowfield", None, None);
+        conn.execute("UPDATE tracks SET artwork_url = 'https://x', art_at = '2026-01-01'", [])?;
+        conn.execute_batch("ALTER TABLE tracks DROP COLUMN art_retry_at")?;
+        assert_eq!(
+            crate::artwork::next_without_art(&Database::open(&before)?.connect()?)?,
+            Some(id)
+        );
         let db = Database::open(&path)?;
         let conn = db.connect()?;
         conn.execute(
             "INSERT INTO sources (kind, url, enabled, created_at, folder) VALUES ('youtube', 'u', 1, 'x', 'f')",
             [],
         )?;
-        std::fs::remove_dir_all(&dir)?;
+        let _ = std::fs::remove_dir_all(&dir); // Windows: not while the file is open
         Ok(())
     }
 }

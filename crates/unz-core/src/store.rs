@@ -23,6 +23,8 @@ pub struct TrackRow {
 /// From `file_analysis`, for the file at the track's `local_path`.
 #[derive(Debug, Clone, Default)]
 pub struct FileFacts {
+    /// When the file was last analysed; `None` until then.
+    pub analyzed_at: Option<String>,
     /// "ok", "suspect", "fake" or "error"; `None` until checked.
     pub quality: Option<String>,
     pub quality_note: Option<String>,
@@ -88,6 +90,7 @@ pub fn file_analysis(conn: &Connection, path: &str) -> Result<Option<FileAnalysi
 impl FileFacts {
     fn from_row(row: &Row) -> rusqlite::Result<FileFacts> {
         Ok(FileFacts {
+            analyzed_at: row.get("fa_analyzed_at")?,
             quality: row.get("fa_quality")?,
             quality_note: row.get("fa_quality_note")?,
             bpm: row.get("fa_bpm")?,
@@ -181,7 +184,7 @@ pub fn tracks(conn: &Connection) -> Result<Vec<TrackRow>> {
              SELECT group_concat(g.tag, char(31)) FROM track_sound_tags g
              WHERE g.track_id = t.id AND g.origin IN ('user', 'genre')
          ) AS sound_tags,
-         a.quality AS fa_quality, a.quality_note AS fa_quality_note, a.bpm AS fa_bpm, a.key AS fa_key,
+         a.analyzed_at AS fa_analyzed_at, a.quality AS fa_quality, a.quality_note AS fa_quality_note, a.bpm AS fa_bpm, a.key AS fa_key,
          a.energy AS fa_energy, a.styles AS fa_styles, a.voice AS fa_voice
          FROM tracks t LEFT JOIN file_analysis a ON a.path IN (t.local_path, ?1 || t.local_path)
          ORDER BY t.created_at DESC, t.id DESC",

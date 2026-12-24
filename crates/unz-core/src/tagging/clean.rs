@@ -266,9 +266,10 @@ pub fn apply(conn: &Connection, settings: &Settings, p: &Proposal) -> Result<Pat
     }
     let mut path = p.path.clone();
     if let Some(name) = &p.new_name {
-        let target = library::unique_path(&p.path.with_file_name(name))?;
+        let target = new_path(&p.path, name)?;
         let old_canonical = dunce::canonicalize(&p.path)?;
         let old_spectrogram = quality::spectrogram_path(&settings.data_dir(), &old_canonical);
+        let _writing = library::writing(); // no thread is tagging it meanwhile
         std::fs::rename(&p.path, &target)
             .with_context(|| format!("renaming {} to {}", p.path.display(), target.display()))?;
         let new_canonical = dunce::canonicalize(&target)?;
@@ -283,6 +284,18 @@ pub fn apply(conn: &Connection, settings: &Settings, p: &Proposal) -> Result<Pat
     }
     super::refresh(conn, &path)?;
     Ok(path)
+}
+
+/// `path` with a new file name, numbered if another file has that name already.
+/// On Windows and Macs "artist.flac" and "Artist.flac" are the same file: when only
+/// upper and lower case change, the name isn't taken, it's this file's own.
+fn new_path(path: &Path, name: &str) -> Result<PathBuf> {
+    let wanted = path.with_file_name(name);
+    let own = match (dunce::canonicalize(path), dunce::canonicalize(&wanted)) {
+        (Ok(old), Ok(new)) => old == new,
+        _ => false, // free
+    };
+    if own { Ok(wanted) } else { library::unique_path(&wanted) }
 }
 
 /// Points every table at a file's new path.
@@ -390,6 +403,21 @@ mod tests {
         assert!(super::super::read_fields(&new)?.contains(&(Field::Title, "Lowfield".into())));
         // nothing left to do
         assert!(library_proposals(&conn, &settings)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_name_that_means_the_same_file_is_not_numbered() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = crate::testutil::write(&dir.path().join("kesta - low.flac"), b"x");
+        let wanted = dir.path().join("Kesta - Low.flac");
+        // Linux tells the two names apart: a link stands in for a disk that doesn't
+        #[cfg(target_os = "linux")]
+        std::os::unix::fs::symlink(&path, &wanted)?;
+        assert_eq!(new_path(&path, "Kesta - Low.flac")?, wanted);
+        // another file's name is taken
+        crate::testutil::write(&dir.path().join("Other.flac"), b"y");
+        assert_eq!(new_path(&path, "Other.flac")?, dir.path().join("Other (2).flac"));
         Ok(())
     }
 }

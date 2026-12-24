@@ -55,6 +55,19 @@ pub fn check_download(file: &std::path::Path, expected: &str) -> anyhow::Result<
     Ok(())
 }
 
+/// Runs `f`; a crash (a panic) inside becomes an error like any other. For code
+/// that reads files we didn't make: a damaged one shouldn't stop everything else.
+pub fn no_panic<T>(f: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|panic| {
+        let what = panic
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| panic.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "unknown".into());
+        Err(anyhow::anyhow!("crashed: {what}"))
+    })
+}
+
 /// A `Command` for a helper program (yt-dlp, slskd). On Windows it runs without
 /// a console window: the app has none, so Windows would open one for each
 /// program it starts, a black window flashing up with every sync.

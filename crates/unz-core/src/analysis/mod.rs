@@ -24,7 +24,7 @@ use rusqlite::{Connection, params};
 use crate::config::{AnalysisSettings, Settings};
 use crate::db::{format_time, now};
 use crate::decode::{Mono, decode_mono, downsample};
-use crate::library_index::{mtime, read_audio};
+use crate::library_index::{self, mtime, read_audio};
 use crate::quality;
 use cues::Cue;
 use key::Key;
@@ -147,6 +147,9 @@ pub struct Processed {
 /// as `settings` ask. Results are stored; a file that can't be read is stored as
 /// an error.
 pub fn process(conn: &Connection, path: &Path, settings: &Settings) -> Result<Processed> {
+    // Changed since the library scan (tagged in another program)? The index must
+    // know, or the result would never match it and the file be next again at once.
+    library_index::update_changed(conn, path)?;
     let audio = match decode_mono(path, None) {
         Ok(a) => a,
         Err(e) => {
@@ -197,23 +200,17 @@ pub fn analyze_decoded(conn: &Connection, settings: &Settings, path: &Path, audi
 }
 
 /// The next library file that still needs the spectrum check or the analysis
-/// (newest files first).
+/// (newest files first). Files that are gone (deleted, or on a drive that isn't
+/// there) are passed over; the next library scan sorts them out.
 pub fn next_unprocessed(conn: &Connection, settings: &Settings) -> Result<Option<PathBuf>> {
-    // files other threads are on are skipped: ask for that many more
-    let skip = claimed_files() as i64;
     let mut stmt = conn.prepare(
         "SELECT l.path FROM library_files l LEFT JOIN file_analysis a ON a.path = l.path
          WHERE a.path IS NULL OR a.size != l.size OR a.mtime != l.mtime
             OR (a.error IS NULL AND ((?1 AND (a.quality IS NULL OR a.steep IS NULL)) OR (?2 AND a.version < ?3)))
-         ORDER BY l.id DESC LIMIT ?4",
+         ORDER BY l.id DESC",
     )?;
     let paths = stmt.query_map(
-        params![
-            settings.quality.check_downloads,
-            settings.analysis.enabled,
-            VERSION,
-            skip + 1
-        ],
+        params![settings.quality.check_downloads, settings.analysis.enabled, VERSION],
         |r| r.get::<_, String>(0),
     )?;
     first_unclaimed(paths)
@@ -234,23 +231,17 @@ impl Drop for Claim {
     }
 }
 
-/// Takes `path` for this thread; `None` if another thread has it.
+/// Takes `path` for this thread; `None` if another thread has it. However the
+/// path is written (relative, through a link), it's the file that's taken.
 pub fn claim(path: &Path) -> Option<Claim> {
+    let path = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let mut set = CLAIMED.lock().unwrap_or_else(|e| e.into_inner());
     set.get_or_insert_with(HashSet::new)
-        .insert(path.to_path_buf())
-        .then(|| Claim(path.to_path_buf()))
+        .insert(path.clone())
+        .then(|| Claim(path))
 }
 
-pub(crate) fn claimed_files() -> usize {
-    CLAIMED
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .map_or(0, HashSet::len)
-}
-
-/// The first of `paths` no thread is working on.
+/// The first of `paths` that exists and no thread is working on.
 pub(crate) fn first_unclaimed(paths: impl Iterator<Item = rusqlite::Result<String>>) -> Result<Option<PathBuf>> {
     let claimed = CLAIMED
         .lock()
@@ -259,7 +250,7 @@ pub(crate) fn first_unclaimed(paths: impl Iterator<Item = rusqlite::Result<Strin
         .unwrap_or_default();
     for path in paths {
         let path = PathBuf::from(path?);
-        if !claimed.contains(&path) {
+        if !claimed.contains(&path) && path.is_file() {
             return Ok(Some(path));
         }
     }
@@ -304,6 +295,52 @@ mod tests {
         assert!(Waveform::from_bytes(&stored.waveform.unwrap()).unwrap().slices.len() > 5_000);
         let cues: Vec<Cue> = serde_json::from_str(&stored.cues.unwrap())?;
         assert!(cues.iter().any(|c| c.hot == Some(0)));
+        Ok(())
+    }
+
+    #[test]
+    fn deleted_and_changed_files_do_not_come_back_again_and_again() -> Result<()> {
+        use crate::testutil;
+        let dir = tempfile::tempdir()?;
+        let conn = Database::memory()?;
+        let settings = Settings {
+            db_path: dir.path().join("unz.db"),
+            ..Default::default()
+        };
+        let mut files = Vec::new();
+        for name in ["older.wav", "changed.wav", "deleted.wav"] {
+            let path = testutil::write(&dir.path().join(name), &testutil::minimal_wav());
+            crate::library_index::add_file(&conn, &path)?;
+            files.push(dunce::canonicalize(path)?);
+        }
+        // after the scan, in another program:
+        std::fs::remove_file(&files[2])?;
+        let changes = crate::tagging::Changes {
+            fields: vec![(crate::tagging::Field::Genre, "Techno".into())],
+            cover: None,
+        };
+        crate::tagging::write(&files[1], &changes, true)?;
+
+        let mut done = Vec::new();
+        while let Some(path) = next_unprocessed(&conn, &settings)? {
+            assert!(done.len() < 5, "again and again: {done:?}");
+            process(&conn, &path, &settings)?;
+            done.push(path);
+        }
+        assert_eq!(done, [files[1].clone(), files[0].clone()]);
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_claim_is_on_the_file_not_on_how_its_path_is_written() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let real = crate::testutil::write(&dir.path().join("lib/a.wav"), b"x");
+        std::os::unix::fs::symlink(dir.path().join("lib"), dir.path().join("link"))?;
+        let first = claim(&dir.path().join("link/a.wav"));
+        assert!(first.is_some() && claim(&real).is_none());
+        drop(first);
+        assert!(claim(&real).is_some());
         Ok(())
     }
 }

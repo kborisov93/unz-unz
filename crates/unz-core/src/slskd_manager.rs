@@ -10,9 +10,10 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
@@ -23,6 +24,8 @@ use crate::db::Database;
 const RELEASES: &str = "https://github.com/slskd/slskd/releases/download";
 const BIN_ROOT: &str = "data/slskd-bin";
 const START_TIMEOUT_S: u64 = 120;
+/// How often a running slskd is looked at.
+const CHECK_EVERY: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
@@ -284,6 +287,74 @@ pub struct SlskdManager {
     base: Settings,
     state: Mutex<ManagerState>,
     child: Mutex<Option<Child>>,
+    /// Held while slskd is being started, which can take minutes (it may be
+    /// downloaded first). Not `child`: stopping mustn't wait for that.
+    starting: Mutex<()>,
+    /// The program is ending: start nothing any more.
+    closing: AtomicBool,
+}
+
+/// How slskd is doing, as seen by the thread that watches over it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Health {
+    Fine,
+    /// Nothing to watch: no account yet, stopped on purpose, or just starting.
+    Idle,
+    /// Someone else's slskd doesn't answer (it may be restarting).
+    Silent,
+    /// Ours ended, or it couldn't be started.
+    Down,
+}
+
+/// Decides when to start slskd again: right away the first time, then after 30 s,
+/// 1 min, 2 min... up to half an hour, so one that can't start (or can't be
+/// downloaded) isn't tried all the time. Ten good minutes forget the past.
+#[derive(Debug, Default)]
+struct Watch {
+    silent: u32,
+    tries: u32,
+    next: Option<Instant>,
+    well_since: Option<Instant>,
+}
+
+impl Watch {
+    /// Looks someone else's slskd may miss before it counts as gone.
+    const SILENT_LOOKS: u32 = 3;
+
+    fn restart_due(&mut self, health: Health, now: Instant) -> bool {
+        match health {
+            Health::Idle => {
+                self.silent = 0;
+                return false;
+            }
+            Health::Fine => {
+                (self.silent, self.next) = (0, None);
+                let since = *self.well_since.get_or_insert(now);
+                if now.duration_since(since) >= Duration::from_secs(600) {
+                    self.tries = 0;
+                }
+                return false;
+            }
+            Health::Silent => {
+                self.silent += 1;
+                if self.silent < Self::SILENT_LOOKS {
+                    return false;
+                }
+            }
+            Health::Down => {}
+        }
+        self.well_since = None;
+        let wait = match self.tries {
+            0 => 0,
+            n => (30u64 << (n - 1).min(6)).min(1800),
+        };
+        if now < *self.next.get_or_insert(now + Duration::from_secs(wait)) {
+            return false;
+        }
+        self.tries += 1;
+        (self.silent, self.next) = (0, None);
+        true
+    }
 }
 
 impl SlskdManager {
@@ -298,6 +369,8 @@ impl SlskdManager {
                 progress: 0.0,
             }),
             child: Mutex::new(None),
+            starting: Mutex::new(()),
+            closing: AtomicBool::new(false),
         })
     }
 
@@ -327,16 +400,74 @@ impl SlskdManager {
         state.message = message;
     }
 
-    /// Called once at startup (on a background thread: it may download slskd first):
-    /// use a running slskd, or start our own.
-    pub fn run(&self) {
-        if let Err(e) = self.run_inner() {
+    /// Finds or starts slskd on a thread of its own (it may be downloaded first),
+    /// and then watches over it: one that ends, stops answering or couldn't be
+    /// started (no internet yet) is started again.
+    pub fn watch(self: &Arc<Self>) {
+        // a weak handle: the thread must not keep the manager (and slskd) alive
+        let manager = Arc::downgrade(self);
+        let watching = move || {
+            if let Some(m) = manager.upgrade() {
+                m.run();
+            }
+            let mut watch = Watch::default();
+            loop {
+                thread::sleep(CHECK_EVERY);
+                let Some(m) = manager.upgrade().filter(|m| !m.closing()) else {
+                    return;
+                };
+                if watch.restart_due(m.health(), Instant::now()) {
+                    log::info!("slskd: starting it again");
+                    m.run();
+                }
+            }
+        };
+        thread::Builder::new()
+            .name("slskd-manager".into())
+            .spawn(watching)
+            .expect("starting the slskd thread");
+    }
+
+    fn health(&self) -> Health {
+        let answers = || {
+            self.settings()
+                .is_ok_and(|s| probe(&s.slskd.url, &s.slskd.api_key).0 == Probe::Ok)
+        };
+        match self.state().status {
+            Status::Running if self.child_running() => Health::Fine,
+            Status::Running | Status::Error => Health::Down,
+            Status::External if answers() => Health::Fine,
+            Status::External => Health::Silent,
+            // no account for our own, but someone else's came up (Docker takes a while)
+            Status::NeedsSetup if self.base.slskd.mode != SlskdMode::Managed && answers() => Health::Down,
+            _ => Health::Idle,
+        }
+    }
+
+    fn closing(&self) -> bool {
+        self.closing.load(Ordering::Relaxed)
+    }
+
+    /// Uses a running slskd, or starts our own.
+    fn run(&self) {
+        if let Err(e) = self.run_inner()
+            && !self.closing()
+        {
             self.set(Status::Error, format!("{e:#}"));
         }
     }
 
     fn run_inner(&self) -> Result<()> {
         let s = self.settings()?;
+        if self.child_running() {
+            // ours, from an earlier try: it may only have been slow
+            if probe(&s.slskd.url, &s.slskd.api_key).0 == Probe::Ok {
+                self.set(Status::Running, "Soulseek client running");
+                return Ok(());
+            }
+            self.stop();
+        }
+        self.set(Status::Checking, "");
         stop_leftover(&s);
         if s.slskd.mode != SlskdMode::Managed {
             match probe(&s.slskd.url, &s.slskd.api_key).0 {
@@ -356,11 +487,9 @@ impl SlskdManager {
 
     /// Starts our own slskd (downloading it first if needed) and waits until it answers.
     pub fn start(&self) -> Result<()> {
-        let mut child = self.child.lock().unwrap();
-        if let Some(c) = child.as_mut()
-            && c.try_wait()?.is_none()
-        {
-            return Ok(()); // already running
+        let _starting = self.starting.lock().unwrap_or_else(|e| e.into_inner());
+        if self.child_running() {
+            return Ok(());
         }
         let s = self.settings()?;
         if s.soulseek.username.is_empty() || s.soulseek.password.is_empty() {
@@ -369,9 +498,22 @@ impl SlskdManager {
         }
         let s = self.ensure_secrets(s)?;
         let exe = self.ensure_binary(&s.slskd.version)?;
-        *child = Some(self.spawn(&exe, &s)?);
-        drop(child); // wait_ready checks the child itself
+        let s = self.settings()?; // again: they may have changed during the download
+        {
+            let mut child = self.child.lock().unwrap();
+            if self.closing() {
+                return Ok(());
+            }
+            *child = Some(self.spawn(&exe, &s)?);
+        }
         self.wait_ready(&s)
+    }
+
+    /// Stops our slskd for good, because the program ends. Doesn't wait for one
+    /// that's just being downloaded or started.
+    pub fn shut_down(&self) {
+        self.closing.store(true, Ordering::Relaxed);
+        self.stop();
     }
 
     /// Stops our slskd, if we started one.
@@ -394,7 +536,13 @@ impl SlskdManager {
             return Ok(());
         }
         self.stop();
-        self.start()
+        let started = self.start();
+        if let Err(e) = &started
+            && !self.closing()
+        {
+            self.set(Status::Error, format!("{e:#}")); // shown, and tried again later
+        }
+        started
     }
 
     fn ensure_secrets(&self, s: Settings) -> Result<Settings> {
@@ -474,6 +622,9 @@ impl SlskdManager {
         let mut buffer = vec![0u8; 1 << 16];
         let mut done = 0.0;
         loop {
+            if self.closing() {
+                bail!("the program is closing");
+            }
             let n = reader.read(&mut buffer)?;
             if n == 0 {
                 break;
@@ -517,17 +668,18 @@ impl SlskdManager {
         Ok(child)
     }
 
-    fn exited(&self) -> bool {
+    /// Is the slskd we started running?
+    fn child_running(&self) -> bool {
         match self.child.lock().unwrap().as_mut() {
-            Some(child) => child.try_wait().ok().flatten().is_some(),
-            None => true,
+            Some(child) => matches!(child.try_wait(), Ok(None)),
+            None => false,
         }
     }
 
     fn wait_ready(&self, s: &Settings) -> Result<()> {
         let log = Path::new(&s.slskd.app_dir).join("unz-managed.log");
         for _ in 0..START_TIMEOUT_S {
-            if self.exited() {
+            if !self.child_running() {
                 bail!("slskd stopped right away; see {}", log.display());
             }
             if probe(&s.slskd.url, &s.slskd.api_key).0 == Probe::Ok {
@@ -545,6 +697,9 @@ impl SlskdManager {
         self.state.lock().unwrap().warning.clear();
         let mut last_state = "?".to_string();
         for _ in 0..30 {
+            if !self.child_running() {
+                return; // stopped meanwhile
+            }
             if let (Probe::Ok, Some(app)) = probe(&s.slskd.url, &s.slskd.api_key) {
                 if app["server"]["isLoggedIn"].as_bool() == Some(true) {
                     log::info!("slskd: logged in to Soulseek as {}", s.soulseek.username);
@@ -657,12 +812,56 @@ mod tests {
 
     /// A process that runs until it's stopped, called `name`. A link, not a copy:
     /// a program just written can't start while other tests start processes
-    /// ("text file busy"), and the process is named after the link.
+    /// ("text file busy"), and the process is named after the link. The shell, not
+    /// `sleep`: on some systems `sleep` is one program with many names, which ends
+    /// at once under a name it doesn't know. It waits for input that never comes.
     #[cfg(unix)]
     fn long_running(dir: &Path, name: &str) -> Child {
         let program = dir.join(name);
-        std::os::unix::fs::symlink("/bin/sleep", &program).unwrap();
-        std::process::Command::new(&program).arg("600").spawn().unwrap()
+        std::os::unix::fs::symlink("/bin/sh", &program).unwrap();
+        let mut child = std::process::Command::new(&program)
+            .args(["-c", "read -r _"])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        thread::sleep(Duration::from_millis(100));
+        assert!(still_running(&mut child), "the stand-in for slskd ended by itself");
+        child
+    }
+
+    #[test]
+    fn slskd_is_started_again_with_growing_pauses() {
+        let start = Instant::now();
+        let at = |s: u64| start + Duration::from_secs(s);
+        let mut w = Watch::default();
+        assert!(!w.restart_due(Health::Fine, at(0)));
+        // it ended: again at once, then after 30 s, then 60 s
+        let due: Vec<u64> = (1..=20)
+            .map(|i| i * 10)
+            .filter(|&s| w.restart_due(Health::Down, at(s)))
+            .collect();
+        assert_eq!(due, [10, 50, 120]);
+        // without internet for a day: every half hour, not more
+        let tries = (21..=8640).filter(|i| w.restart_due(Health::Down, at(i * 10))).count();
+        assert!((45..55).contains(&tries), "{tries}");
+        // ten good minutes later it's at once again
+        for i in 0..=60 {
+            assert!(!w.restart_due(Health::Fine, at(90_000 + i * 10)));
+        }
+        assert!(w.restart_due(Health::Down, at(90_700)));
+    }
+
+    #[test]
+    fn someone_elses_slskd_may_restart_in_peace() {
+        let now = Instant::now();
+        let mut w = Watch::default();
+        assert!(!w.restart_due(Health::Silent, now));
+        assert!(!w.restart_due(Health::Silent, now));
+        assert!(!w.restart_due(Health::Fine, now)); // back
+        assert!(!w.restart_due(Health::Silent, now));
+        assert!(!w.restart_due(Health::Silent, now));
+        assert!(w.restart_due(Health::Silent, now)); // really gone
+        assert!(!w.restart_due(Health::Idle, now));
     }
 
     /// The id of a program that has already ended.

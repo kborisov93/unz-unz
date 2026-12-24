@@ -162,7 +162,13 @@ pub fn sync_source(conn: &mut Connection, source_id: i64, fetcher: &dyn Fetcher)
         res.new_items += 1;
     }
 
-    for (external_id, item) in &existing {
+    if fetched.partial {
+        log::warn!(
+            "sync {}: the list couldn't be read to the end; removals wait for the next sync",
+            res.source
+        );
+    }
+    for (external_id, item) in existing.iter().filter(|_| !fetched.partial) {
         if !seen.contains(external_id) && !item.removed {
             tx.execute(
                 "UPDATE source_items SET removed_at = ?1 WHERE id = ?2",
@@ -251,12 +257,14 @@ pub struct SourceOutcome {
 }
 
 /// Syncs every enabled source (or just `only`), each on its own: one failing
-/// source doesn't stop the others.
+/// source doesn't stop the others. Stops before the next source once `stopped`
+/// says so (the app is closing).
 pub fn sync_all(
     conn: &mut Connection,
     only: Option<i64>,
     yt_dlp: &YtDlp,
     bandcamp: &BandcampSettings,
+    stopped: &dyn Fn() -> bool,
 ) -> Result<Vec<SourceOutcome>> {
     match reparse_channel_artists(conn) {
         Ok(fixed) if !fixed.is_empty() => {
@@ -275,6 +283,9 @@ pub fn sync_all(
         .collect::<rusqlite::Result<_>>()?;
     let mut out = Vec::new();
     for (id, kind, label) in sources {
+        if stopped() {
+            break;
+        }
         let result = crate::models::SourceKind::parse(&kind)
             .ok_or_else(|| anyhow::anyhow!("unknown source kind {kind}"))
             .and_then(|kind| fetcher_for(kind, yt_dlp, bandcamp))
@@ -301,6 +312,7 @@ mod tests {
     struct FakeFetcher {
         items: Vec<SourceTrack>,
         known_seen: RefCell<Option<HashSet<String>>>,
+        partial: bool,
     }
 
     impl FakeFetcher {
@@ -308,6 +320,7 @@ mod tests {
             FakeFetcher {
                 items,
                 known_seen: RefCell::new(None),
+                partial: false,
             }
         }
     }
@@ -333,6 +346,7 @@ mod tests {
             Ok(FetchResult {
                 name: Some("My list".into()),
                 items,
+                partial: self.partial,
             })
         }
     }
@@ -519,5 +533,19 @@ mod tests {
         item.resolved = false;
         let r = sync_source(&mut conn, src, &FakeFetcher::new(vec![item])).unwrap();
         assert_eq!((r.unresolved, r.new_items), (1, 0));
+    }
+
+    #[test]
+    fn a_list_read_only_in_part_removes_nothing() {
+        let mut conn = Database::memory().unwrap();
+        let src = rows::source(&conn, "Likes");
+        let (one, two) = (st("s1", "A - One", "A", 300.0), st("s2", "B - Two", "B", 300.0));
+        sync_source(&mut conn, src, &FakeFetcher::new(vec![one.clone(), two])).unwrap();
+        let mut half = FakeFetcher::new(vec![one.clone()]);
+        half.partial = true;
+        assert_eq!(sync_source(&mut conn, src, &half).unwrap().removed, 0);
+        // read in full, the missing one really is gone
+        let r = sync_source(&mut conn, src, &FakeFetcher::new(vec![one])).unwrap();
+        assert_eq!(r.removed, 1);
     }
 }

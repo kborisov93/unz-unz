@@ -2,7 +2,7 @@
 
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail};
@@ -80,6 +80,25 @@ fn find_named(dir: &Path, name: &str, out: &mut Vec<(PathBuf, u64, SystemTime)>)
     }
 }
 
+/// Held while a music file is written, moved or tagged; see [`writing`].
+static WRITING: Mutex<()> = Mutex::new(());
+
+/// Take this around any change to a music file. Several threads change them (the
+/// analysis writes the tempo, the lookup lane a cover, you a tag), and tags are
+/// read, changed and written back in place: two at once on the same file could
+/// damage it. One writer at a time for the whole library is simple, and fast
+/// enough: a write takes milliseconds, the analysis before it seconds.
+pub fn writing() -> MutexGuard<'static, ()> {
+    WRITING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Waits for a write in progress and lets no other start, for good: call it just
+/// before the program ends with threads still running, so none is cut off in the
+/// middle of a file.
+pub fn no_more_writing() {
+    std::mem::forget(writing());
+}
+
 /// "Artist - Title (Mix).ext", safe as a file name on every system.
 pub fn library_name(artist: &str, title: &str, mix: Option<&str>, ext: &str) -> String {
     let mut base = format!("{artist} - {title}");
@@ -155,6 +174,7 @@ pub struct TagInfo<'a> {
 /// Moves a finished download into `library_dir` under a clean name, tags it, and
 /// returns the new path.
 pub fn import_file(src: &Path, library_dir: &Path, info: &TagInfo) -> Result<PathBuf> {
+    let _writing = writing();
     fs::create_dir_all(library_dir).with_context(|| format!("creating {}", library_dir.display()))?;
     let ext = src
         .extension()
@@ -177,7 +197,10 @@ fn move_file(src: &Path, dest: &Path) -> Result<()> {
     if fs::rename(src, dest).is_ok() {
         return Ok(());
     }
-    fs::copy(src, dest).with_context(|| format!("copying {} to {}", src.display(), dest.display()))?;
+    if let Err(e) = fs::copy(src, dest) {
+        let _ = fs::remove_file(dest); // half a file (the disk is full?): it's tried again later
+        return Err(e).with_context(|| format!("copying {} to {}", src.display(), dest.display()));
+    }
     fs::remove_file(src).with_context(|| format!("removing {}", src.display()))?;
     Ok(())
 }

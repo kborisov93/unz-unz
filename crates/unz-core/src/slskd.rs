@@ -253,6 +253,13 @@ impl SlskdClient {
         self.get("/application")
     }
 
+    /// Does slskd answer, and is it logged in to Soulseek? Without that no peer
+    /// can be asked for anything.
+    pub fn online(&self) -> bool {
+        self.application()
+            .is_ok_and(|app| app["server"]["isLoggedIn"].as_bool() == Some(true))
+    }
+
     pub fn start_search(&self, text: &str, limits: &SearchLimits) -> Result<Search> {
         let body = json!({
             "id": uuid::Uuid::new_v4().to_string(),

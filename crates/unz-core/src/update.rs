@@ -221,19 +221,58 @@ pub fn replace(zip: &[u8], sha_text: &str, dir: &Path) -> Result<()> {
     if staged.is_empty() {
         bail!("the download has no programs in it");
     }
-    for (new, current) in staged {
-        if current.exists() {
-            let old = old_name(&current);
-            let _ = std::fs::remove_file(&old);
-            std::fs::rename(&current, &old).with_context(|| format!("moving {} aside", current.display()))?;
+    // all or nothing: the app and the command line must be the same version
+    let mut swapped: Vec<(&PathBuf, Option<PathBuf>)> = Vec::new();
+    for (new, current) in &staged {
+        if let Err(e) = swap(new, current, &mut swapped) {
+            for (current, old) in swapped.iter().rev() {
+                let _ = std::fs::remove_file(current);
+                if let Some(old) = old {
+                    let _ = std::fs::rename(old, current);
+                }
+            }
+            for (new, _) in &staged {
+                let _ = std::fs::remove_file(new);
+            }
+            return Err(e.context("nothing was changed"));
         }
-        std::fs::rename(&new, &current).with_context(|| format!("putting {} in place", current.display()))?;
     }
     Ok(())
 }
 
-fn old_name(program: &Path) -> PathBuf {
-    program.with_extension("old.exe")
+/// Moves `current` aside and puts `new` in its place; `swapped` gets what to undo.
+fn swap<'a>(new: &Path, current: &'a PathBuf, swapped: &mut Vec<(&'a PathBuf, Option<PathBuf>)>) -> Result<()> {
+    let mut old = None;
+    if current.exists() {
+        let aside = free_old_name(current)?;
+        std::fs::rename(current, &aside).with_context(|| format!("moving {} aside", current.display()))?;
+        old = Some(aside);
+    }
+    swapped.push((current, old));
+    std::fs::rename(new, current).with_context(|| format!("putting {} in place", current.display()))
+}
+
+/// What a program moved aside is called: `unz.old.exe`, then `unz.old2.exe`...
+fn old_name(program: &Path, n: usize) -> PathBuf {
+    program.with_extension(if n == 1 {
+        "old.exe".to_owned()
+    } else {
+        format!("old{n}.exe")
+    })
+}
+
+const OLD_NAMES: std::ops::RangeInclusive<usize> = 1..=9;
+
+/// The first of those names that's free, or can be made free. One can't while that
+/// old program still runs: an assistant keeps `unz mcp` open for days.
+fn free_old_name(program: &Path) -> Result<PathBuf> {
+    OLD_NAMES
+        .map(|n| old_name(program, n))
+        .find(|old| {
+            let _ = std::fs::remove_file(old);
+            !old.exists()
+        })
+        .with_context(|| format!("too many old versions of {} are still running", program.display()))
 }
 
 /// Deletes what an update moved aside (at startup, once it has stopped).
@@ -242,7 +281,9 @@ pub fn tidy(exe: &Path) {
         let _ = std::fs::remove_dir_all(old_app(&app));
     } else if let Some(dir) = exe.parent() {
         for program in PROGRAMS {
-            let _ = std::fs::remove_file(old_name(&dir.join(program)));
+            for n in OLD_NAMES {
+                let _ = std::fs::remove_file(old_name(&dir.join(program), n));
+            }
         }
     }
 }
@@ -345,6 +386,37 @@ mod tests {
         let wrong = format!("{:x}  x.zip", Sha256::digest(b"something else"));
         assert!(replace(&zip, &wrong, dir.path()).is_err());
         assert_eq!(std::fs::read_to_string(dir.path().join("unz-unz.exe"))?, "old app");
+        Ok(())
+    }
+
+    #[test]
+    fn an_old_program_still_running_does_not_split_the_versions() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
+        for name in PROGRAMS {
+            std::fs::write(dir.path().join(name), "v1")?;
+        }
+        let zip = zip_with(&[("unz-unz.exe", b"v2"), ("unz.exe", b"v2")]);
+        let sha = format!("{:x}  x.zip", Sha256::digest(&zip));
+        // a folder can't be deleted like a file either, as a running program on Windows
+        let running = |n: usize| {
+            let old = old_name(&dir.path().join("unz.exe"), n);
+            std::fs::create_dir_all(old).unwrap();
+        };
+        running(1);
+        replace(&zip, &sha, dir.path())?;
+        assert_eq!((read("unz-unz.exe"), read("unz.exe")), ("v2".into(), "v2".into()));
+        assert_eq!(read("unz.old2.exe"), "v1");
+
+        // no name left at all: both stay as they are
+        std::fs::remove_file(dir.path().join("unz.old2.exe"))?;
+        OLD_NAMES.for_each(running);
+        for name in PROGRAMS {
+            std::fs::write(dir.path().join(name), "v1")?;
+        }
+        assert!(replace(&zip, &sha, dir.path()).is_err());
+        assert_eq!((read("unz-unz.exe"), read("unz.exe")), ("v1".into(), "v1".into()));
+        assert!(!dir.path().join("unz-unz.exe.new").exists());
         Ok(())
     }
 }

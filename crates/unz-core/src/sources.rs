@@ -34,6 +34,9 @@ pub struct SourceTrack {
 pub struct FetchResult {
     pub name: Option<String>,
     pub items: Vec<SourceTrack>,
+    /// Something went wrong halfway: tracks may be missing from `items` that are
+    /// still on the list.
+    pub partial: bool,
 }
 
 /// Reads a list. Items whose id is in `known_ids` may come back unresolved: the
@@ -187,25 +190,23 @@ impl YtDlp {
         }
     }
 
-    /// Runs yt-dlp with `options` on `url` and parses the JSON it prints. The
-    /// link comes after `--`, so it's never read as an option.
-    fn json(&self, options: &[&str], url: &str) -> Result<Value> {
+    /// Runs yt-dlp with `options` on `url` and parses the JSON it prints; also
+    /// says whether it finished without errors. The link comes after `--`, so
+    /// it's never read as an option.
+    fn json(&self, options: &[&str], url: &str) -> Result<(Value, bool)> {
         let out = crate::command(&self.program)
             .args(["--dump-single-json", "--skip-download", "--quiet", "--no-warnings"])
             .args(options)
             .args(["--", url])
             .output()
             .with_context(|| format!("running {}", self.program.display()))?;
-        if !out.status.success() && out.stdout.is_empty() {
-            let err = String::from_utf8_lossy(&out.stderr);
-            let last = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("no details");
-            bail!("{last}");
-        }
-        serde_json::from_slice(&out.stdout).context("yt-dlp printed something other than JSON")
+        read_answer(out.status.success(), &out.stdout, &out.stderr)
     }
 
-    /// A flat listing: a playlist's entries (id, url, title, sometimes more), or a single item.
-    pub fn list(&self, url: &str) -> Result<Value> {
+    /// A flat listing: a playlist's entries (id, url, title, sometimes more), or a
+    /// single item. The second value is false when yt-dlp ran into an error on the
+    /// way, so entries may be missing.
+    pub fn list(&self, url: &str) -> Result<(Value, bool)> {
         self.json(&["--flat-playlist", "--ignore-errors"], url)
             .with_context(|| format!("could not read {url}"))
     }
@@ -222,13 +223,35 @@ impl YtDlp {
                     .collect();
                 for handle in handles {
                     let (url, result) = handle.join().expect("a resolve thread panicked");
-                    let info = result.map_err(|e| log::warn!("could not resolve {url}: {e:#}")).ok();
+                    let info = result
+                        .map(|(info, _)| info)
+                        .map_err(|e| log::warn!("could not resolve {url}: {e:#}"))
+                        .ok();
                     out.insert(url, info);
                 }
             });
         }
         out
     }
+}
+
+/// yt-dlp's answer, and whether it finished without errors.
+///
+/// With `--ignore-errors` it prints `null` for a link it couldn't read (offline,
+/// a private list). That must be an error: read as a list, it has no entries, and
+/// every track of the source would count as removed.
+fn read_answer(success: bool, stdout: &[u8], stderr: &[u8]) -> Result<(Value, bool)> {
+    let info = if stdout.trim_ascii().is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(stdout).context("yt-dlp printed something other than JSON")?
+    };
+    if info.is_null() {
+        let err = String::from_utf8_lossy(stderr);
+        let last = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("no details");
+        bail!("{last}");
+    }
+    Ok((info, success))
 }
 
 fn text(v: &Value, key: &str) -> Option<String> {
@@ -314,8 +337,11 @@ pub struct YouTubeFetcher {
 
 impl Fetcher for YouTubeFetcher {
     fn fetch(&self, url: &str, _known: &HashSet<String>) -> Result<FetchResult> {
-        let info = self.yt_dlp.list(url)?;
-        Ok(youtube_items(&info))
+        let (info, complete) = self.yt_dlp.list(url)?;
+        Ok(FetchResult {
+            partial: !complete,
+            ..youtube_items(&info)
+        })
     }
 }
 
@@ -341,6 +367,7 @@ pub fn youtube_items(info: &Value) -> FetchResult {
     FetchResult {
         name: text(info, "title"),
         items,
+        partial: false,
     }
 }
 
@@ -353,14 +380,17 @@ pub struct SoundCloudFetcher {
 
 impl Fetcher for SoundCloudFetcher {
     fn fetch(&self, url: &str, known: &HashSet<String>) -> Result<FetchResult> {
-        let info = self.yt_dlp.list(url)?;
+        let (info, complete) = self.yt_dlp.list(url)?;
         let to_resolve: Vec<String> = entries(&info)
             .into_iter()
             .filter(|e| text(e, "id").is_some_and(|id| !known.contains(&id)))
             .filter_map(|e| text(e, "url"))
             .collect();
         let full = self.yt_dlp.resolve(&to_resolve);
-        Ok(soundcloud_items(&info, known, &full))
+        Ok(FetchResult {
+            partial: !complete,
+            ..soundcloud_items(&info, known, &full)
+        })
     }
 }
 
@@ -408,6 +438,7 @@ pub fn soundcloud_items(info: &Value, known: &HashSet<String>, full: &HashMap<St
     FetchResult {
         name: text(info, "title"),
         items,
+        partial: false,
     }
 }
 
@@ -538,5 +569,18 @@ mod tests {
             (Some("B"), Some(300.0))
         );
         assert!(!r.items[2].resolved); // failed to resolve: retried next sync
+    }
+
+    #[test]
+    fn a_list_that_could_not_be_read_is_an_error_not_an_empty_list() {
+        let stderr = b"WARNING: x\nERROR: [youtube:tab] PL0: Unable to download API page\n\n";
+        for stdout in [&b"null\n"[..], b""] {
+            let e = read_answer(false, stdout, stderr).unwrap_err();
+            assert_eq!(e.to_string(), "ERROR: [youtube:tab] PL0: Unable to download API page");
+        }
+        // a list with an error halfway is used, but marked
+        let (info, complete) = read_answer(false, br#"{"_type": "playlist", "entries": []}"#, stderr).unwrap();
+        assert!(info.is_object() && !complete);
+        assert!(read_answer(true, b"{}", b"").unwrap().1);
     }
 }

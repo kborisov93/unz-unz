@@ -288,6 +288,26 @@ pub fn add_file(conn: &Connection, path: &Path) -> Result<()> {
     upsert(conn, &path, &fs::metadata(&path)?)
 }
 
+/// Reads an indexed file again if it changed since. Does nothing for a file that
+/// isn't in the index.
+pub fn update_changed(conn: &Connection, path: &Path) -> Result<()> {
+    let Ok(path) = dunce::canonicalize(path) else {
+        return Ok(());
+    };
+    let known: Option<(i64, f64)> = conn
+        .query_row(
+            "SELECT size, mtime FROM library_files WHERE path = ?1",
+            [path.to_string_lossy()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let meta = fs::metadata(&path)?;
+    if known.is_some_and(|k| k != (meta.len() as i64, mtime(&meta))) {
+        upsert(conn, &path, &meta)?;
+    }
+    Ok(())
+}
+
 /// Forgets a file that is about to be deleted: its index entry and analysis.
 pub fn forget_file(conn: &Connection, path: &Path) -> Result<()> {
     let path = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());

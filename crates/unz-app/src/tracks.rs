@@ -208,20 +208,25 @@ impl TracksView {
         self.apply(cx);
     }
 
-    /// Reads the waveforms of tracks that have none yet (or a new file), off
-    /// the UI thread, then hands them to the table.
+    /// Reads the waveforms of tracks that have none yet, or whose file is new or
+    /// was analysed since, off the UI thread, then hands them to the table.
     fn read_thumbs(&mut self, cx: &mut Context<Self>) {
         if self.view != ListView::Waveforms || self.reading_thumbs {
             return;
         }
-        let wanted: Vec<(i64, String)> = self
+        // (track, path, what was read: the path and when it was analysed)
+        let wanted: Vec<(i64, String, String)> = self
             .data
             .read(cx)
             .snapshot()
             .tracks
             .iter()
-            .filter_map(|r| Some((r.track.id, r.track.local_path.clone()?)))
-            .filter(|(id, path)| self.thumbs.get(id).is_none_or(|(read, _)| read != path))
+            .filter_map(|r| {
+                let path = r.track.local_path.clone()?;
+                let version = format!("{} {path}", r.file.analyzed_at.as_deref().unwrap_or("-"));
+                Some((r.track.id, path, version))
+            })
+            .filter(|(id, _, version)| self.thumbs.get(id).is_none_or(|(read, _)| read != version))
             .collect();
         if wanted.is_empty() {
             return;
@@ -233,12 +238,12 @@ impl TracksView {
                 .background_spawn(async move {
                     let conn = db.connect()?;
                     let mut out = Vec::with_capacity(wanted.len());
-                    for (id, path) in wanted {
+                    for (id, path, version) in wanted {
                         let wave = store::file_analysis(&conn, &path)?
                             .map(|a| WaveData::from_analysis(&a))
                             .filter(|w| !w.is_empty())
                             .map(|w| w.thumbnail(THUMB_COLUMNS));
-                        out.push((id, path, wave));
+                        out.push((id, version, wave));
                     }
                     anyhow::Ok(out)
                 })
@@ -247,8 +252,8 @@ impl TracksView {
                 view.reading_thumbs = false;
                 match read {
                     Ok(read) => {
-                        for (id, path, wave) in read {
-                            view.thumbs.insert(id, (path, wave));
+                        for (id, version, wave) in read {
+                            view.thumbs.insert(id, (version, wave));
                         }
                     }
                     Err(e) => log::warn!("reading waveforms for the list: {e:#}"),

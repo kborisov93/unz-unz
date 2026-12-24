@@ -28,6 +28,9 @@ const REFRESH: Duration = Duration::from_secs(3);
 /// How long a "Saved" style message stays up.
 const NOTICE_FOR: Duration = Duration::from_secs(6);
 
+/// How long closing the app waits for the work in progress.
+const CLOSE_WITHIN: Duration = Duration::from_secs(3);
+
 /// Everything the pages show, read in one go.
 #[derive(Clone, Default)]
 pub struct Snapshot {
@@ -117,7 +120,6 @@ fn pictures(settings: &Settings) -> HashMap<i64, PathBuf> {
 ///
 /// `UNZ_RUST_WORKER=0` leaves them off, to look at a database without touching it.
 struct Engine {
-    // dropped in this order: the worker stops before slskd does
     worker: Worker,
     manager: Arc<SlskdManager>,
 }
@@ -129,14 +131,18 @@ impl Engine {
 
     fn start(db: &Database, base: &Settings) -> Engine {
         let manager = SlskdManager::new(db.clone(), base.clone());
-        let starting = manager.clone();
-        // may download slskd first, so not on the window's thread
-        std::thread::Builder::new()
-            .name("slskd-manager".into())
-            .spawn(move || starting.run())
-            .expect("starting the slskd thread");
+        manager.watch();
         let worker = Worker::spawn(db.clone(), base.clone(), Some(manager.clone()));
         Engine { worker, manager }
+    }
+
+    /// Stops both because the app closes. This runs on the window's thread, so it
+    /// waits only a moment for work in progress. slskd goes first: that also ends
+    /// a search the worker is waiting for (which costs the track nothing).
+    fn stop(self) {
+        self.worker.ask_to_stop();
+        self.manager.shut_down();
+        self.worker.stop_within(CLOSE_WITHIN);
     }
 }
 
@@ -219,7 +225,9 @@ impl AppData {
         let engine = Engine::wanted().then(|| Engine::start(&db, &base));
         // stop the worker and our slskd when the app quits
         let quit = cx.on_app_quit(|data, _| {
-            data.engine.take();
+            if let Some(engine) = data.engine.take() {
+                engine.stop();
+            }
             async {}
         });
         // the saved settings now, not after the first load: pages read their

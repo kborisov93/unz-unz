@@ -124,6 +124,12 @@ impl Render for SourcesPage {
                     .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
             );
 
+        let names: Vec<(i64, Option<String>)> = snapshot
+            .sources
+            .iter()
+            .map(|row| (row.source.id, row.source.name.clone()))
+            .collect();
+        let playlists = unz_core::playlists::playlist_paths(&settings.library_dir, &names);
         let rows = snapshot.sources.iter().map(|row| {
             let s = &row.source;
             let id = s.id;
@@ -131,8 +137,9 @@ impl Render for SourcesPage {
             let url = s.url.clone();
             let confirming = self.confirm_remove == Some(id);
             let playlist = settings.library.write_playlists.then(|| {
-                unz_core::playlists::playlist_path(&settings.library_dir, id, s.name.as_deref())
-                    .file_name()
+                playlists
+                    .get(&id)
+                    .and_then(|p| p.file_name())
                     .map(|n| n.to_string_lossy().to_string())
                     .unwrap_or_default()
             });

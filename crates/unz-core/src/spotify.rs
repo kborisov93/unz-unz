@@ -122,7 +122,11 @@ pub fn parse(html: &str) -> Result<FetchResult> {
             name.as_deref().unwrap_or("list")
         );
     }
-    Ok(FetchResult { name, items })
+    Ok(FetchResult {
+        name,
+        items,
+        partial: false,
+    })
 }
 
 /// Spotify writes versions after a dash ("Track - Extended Mix", "Song - 2009

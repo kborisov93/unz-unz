@@ -41,6 +41,8 @@ pub trait Soulseek {
     fn enqueue_download(&self, username: &str, filename: &str, size: i64) -> Result<()>;
     fn downloads(&self) -> Result<Vec<Transfer>>;
     fn cancel_download(&self, username: &str, transfer_id: &str) -> Result<()>;
+    /// Can peers be reached at all? Asked when a request to one fails.
+    fn online(&self) -> bool;
 }
 
 impl Soulseek for SlskdClient {
@@ -55,6 +57,9 @@ impl Soulseek for SlskdClient {
     }
     fn cancel_download(&self, username: &str, transfer_id: &str) -> Result<()> {
         SlskdClient::cancel_download(self, username, transfer_id, true)
+    }
+    fn online(&self) -> bool {
+        SlskdClient::online(self)
     }
 }
 
@@ -113,6 +118,8 @@ pub struct Pipeline<S: Soulseek> {
     pub settings: Settings,
     /// Waits between searches. The worker passes one that wakes up early when it's told to stop.
     sleep: Box<dyn Fn(Duration) + Send>,
+    /// True once the app is closing: no new search is started then.
+    stopped: Box<dyn Fn() -> bool + Send>,
     lib_generation: Option<(i64, Option<String>)>,
     lib_checked: HashSet<i64>,
     pub playlists_dirty: bool,
@@ -137,6 +144,7 @@ impl<S: Soulseek> Pipeline<S> {
             client,
             settings,
             sleep: Box::new(std::thread::sleep),
+            stopped: Box::new(|| false),
             lib_generation: None,
             lib_checked: HashSet::new(),
             playlists_dirty: false,
@@ -145,6 +153,11 @@ impl<S: Soulseek> Pipeline<S> {
 
     pub fn with_sleep(mut self, sleep: impl Fn(Duration) + Send + 'static) -> Self {
         self.sleep = Box::new(sleep);
+        self
+    }
+
+    pub fn with_stop(mut self, stopped: impl Fn() -> bool + Send + 'static) -> Self {
+        self.stopped = Box::new(stopped);
         self
     }
 
@@ -364,7 +377,10 @@ impl<S: Soulseek> Pipeline<S> {
         let mut best: Vec<Found> = Vec::new();
         let mut index: HashMap<(String, String), usize> = HashMap::new();
         for query in queries {
-            self.search_gate()?;
+            self.search_gate()?; // may wait a while
+            if (self.stopped)() {
+                bail!("the app is closing");
+            }
             let responses = self.client.search(query, &limits)?;
             self.conn.execute(
                 "INSERT INTO search_log (track_id, query, responses, files, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -418,16 +434,29 @@ impl<S: Soulseek> Pipeline<S> {
         failed: &HashSet<(String, String)>,
     ) -> Result<TrackStatus> {
         let m = &self.settings.matching;
+        // a file being downloaded right now keeps its row: the download belongs to it
+        const ACTIVE: &str = "SELECT candidate_id FROM downloads
+             WHERE state IN ('queued', 'in_progress') OR (state = 'cancelled' AND finished_at IS NULL)";
+        let active: HashSet<(String, String)> = self
+            .conn
+            .prepare(&format!(
+                "SELECT username, filename FROM candidates WHERE track_id = ?1 AND id IN ({ACTIVE})"
+            ))?
+            .query_map([track_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
         let (mut ok, near): (Vec<Found>, Vec<Found>) = found
             .into_iter()
-            .filter(|f| !failed.contains(&f.key()))
+            .filter(|f| !failed.contains(&f.key()) && !active.contains(&f.key()))
             .partition(Found::ok);
         ok.sort_by(|a, b| b.score.total_cmp(&a.score)); // stable: equal scores keep their order
         ok.truncate(m.keep_candidates);
         let near: Vec<Found> = near.into_iter().take(m.keep_near_misses).collect();
 
         let tx = self.conn.transaction()?;
-        tx.execute("DELETE FROM candidates WHERE track_id = ?1 AND failed = 0", [track_id])?;
+        tx.execute(
+            &format!("DELETE FROM candidates WHERE track_id = ?1 AND failed = 0 AND id NOT IN ({ACTIVE})"),
+            [track_id],
+        )?;
         let created = format_time(now());
         for f in ok.iter().chain(&near) {
             insert_candidate(&tx, track_id, f, &created)?;
@@ -520,13 +549,13 @@ impl<S: Soulseek> Pipeline<S> {
         }
     }
 
-    /// An imported track looking for a better version, with no download running.
+    /// A track with a file that's looking for a better version, with no download running.
     fn next_upgrade(&self) -> Result<Option<(i64, Option<quality::Grade>)>> {
         let row: Option<(i64, Option<String>)> = self
             .conn
             .query_row(
                 "SELECT id, quality_grade FROM tracks t
-                 WHERE quality_search = 'upgrading' AND status = 'imported'
+                 WHERE quality_search = 'upgrading' AND status IN ('imported', 'in_library')
                    AND NOT EXISTS (SELECT 1 FROM downloads d
                                    WHERE d.track_id = t.id AND d.state IN ('queued', 'in_progress'))
                  ORDER BY updated_at LIMIT 1",
@@ -542,7 +571,8 @@ impl<S: Soulseek> Pipeline<S> {
         self.queue(track_id, candidate_id, Purpose::Get)
     }
 
-    /// Queues a candidate. An upgrade leaves the track as it is ("imported"): the
+    /// Queues a candidate; false if the peer can't be asked for it (it's marked
+    /// failed then). An upgrade leaves the track as it is ("imported"): the
     /// file it has stays until a better one arrives.
     fn queue(&mut self, track_id: i64, candidate_id: i64, purpose: Purpose) -> Result<bool> {
         let (username, filename, size): (String, String, i64) = self
@@ -555,6 +585,12 @@ impl<S: Soulseek> Pipeline<S> {
             .optional()?
             .with_context(|| format!("track {track_id} has no candidate {candidate_id}"))?;
         if let Err(e) = self.client.enqueue_download(&username, &filename, size) {
+            // Is it this peer, or is Soulseek not there at all? Then the file is as good
+            // as before: marking it (and the next, and the next...) failed would leave
+            // every waiting track without files to try.
+            if !self.client.online() {
+                return Err(e.context("Soulseek can't be reached right now; downloads wait"));
+            }
             log::warn!("enqueue failed for {filename} from {username}: {e:#}");
             let reason: String = format!("could not queue: {e:#}").chars().take(300).collect();
             self.conn.execute(
@@ -585,10 +621,41 @@ impl<S: Soulseek> Pipeline<S> {
         Ok(true)
     }
 
+    /// Tells slskd about downloads that were stopped in the app (see
+    /// `actions::stop_downloads`), so it doesn't fetch files nobody waits for.
+    fn cancel_stopped(&self, transfers: &HashMap<(String, String), Transfer>) -> Result<()> {
+        let stopped: Vec<(i64, String, String)> = self
+            .conn
+            .prepare(
+                "SELECT d.id, c.username, c.filename FROM downloads d JOIN candidates c ON c.id = d.candidate_id
+                 WHERE d.state = 'cancelled' AND d.finished_at IS NULL",
+            )?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (id, username, filename) in stopped {
+            if let Some(tr) = transfers.get(&(username, filename))
+                && let Err(e) = self.client.cancel_download(&tr.username, &tr.id)
+            {
+                log::warn!("cancel failed: {e:#}");
+                continue; // again next time
+            }
+            self.conn.execute(
+                "UPDATE downloads SET finished_at = ?1 WHERE id = ?2",
+                params![format_time(now()), id],
+            )?;
+        }
+        Ok(())
+    }
+
     /// Checks every active download with slskd: imports finished ones, fails
     /// broken ones, and gives up on peers that queue us forever or stall.
+    ///
+    /// A finished one that can't be filed (its folder is on a drive that isn't
+    /// there) stays and is tried again next time; the others go on. The first such
+    /// error is returned at the end.
     pub fn poll_downloads(&mut self) -> Result<PollResult> {
         let mut res = PollResult::default();
+        let mut problem: Option<anyhow::Error> = None;
         let active: Vec<(i64, String, String, NaiveDateTime)> = self
             .conn
             .prepare(
@@ -606,7 +673,12 @@ impl<S: Soulseek> Pipeline<S> {
                 ))
             })?
             .collect::<rusqlite::Result<_>>()?;
-        if active.is_empty() {
+        let stopped: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM downloads WHERE state = 'cancelled' AND finished_at IS NULL)",
+            [],
+            |r| r.get(0),
+        )?;
+        if active.is_empty() && !stopped {
             return Ok(res);
         }
 
@@ -618,6 +690,9 @@ impl<S: Soulseek> Pipeline<S> {
             if latest.get(&key).is_none_or(|prev| requested(&tr) >= requested(prev)) {
                 latest.insert(key, tr);
             }
+        }
+        if stopped {
+            self.cancel_stopped(&latest)?;
         }
 
         let now = now();
@@ -644,11 +719,20 @@ impl<S: Soulseek> Pipeline<S> {
                     self.fail_download(download_id, &tr.state, Some(tr))?;
                     self.forget_transfer(tr);
                     res.failed += 1;
-                } else if self.import(download_id, tr)? {
-                    res.imported += 1;
-                    self.forget_transfer(tr); // keeps slskd's list tidy
-                } else {
-                    res.failed += 1;
+                    continue;
+                }
+                match crate::no_panic(|| self.import(download_id, tr)) {
+                    Ok(true) => {
+                        res.imported += 1;
+                        self.forget_transfer(tr); // keeps slskd's list tidy
+                    }
+                    Ok(false) => res.failed += 1,
+                    Err(e) => {
+                        let name = short_name(&tr.filename);
+                        log::warn!("could not file {name}: {e:#}");
+                        res.active += 1;
+                        problem.get_or_insert(e.context(format!("filing {name}")));
+                    }
                 }
                 continue;
             }
@@ -701,7 +785,7 @@ impl<S: Soulseek> Pipeline<S> {
                 res.active += 1;
             }
         }
-        Ok(res)
+        problem.map_or(Ok(res), Err)
     }
 
     fn forget_transfer(&self, tr: &Transfer) {
@@ -763,16 +847,39 @@ impl<S: Soulseek> Pipeline<S> {
             return Ok(false);
         };
 
-        let (artist, title, mix, forced, current): (String, String, Option<String>, bool, Option<String>) =
-            self.conn.query_row(
-                "SELECT artist, title, mix, coalesce(force_download, 0), local_path FROM tracks WHERE id = ?1",
-                [track_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-            )?;
+        #[allow(clippy::type_complexity)]
+        let (artist, title, mix, forced, current, status): (
+            String,
+            String,
+            Option<String>,
+            bool,
+            Option<String>,
+            String,
+        ) = self.conn.query_row(
+            "SELECT artist, title, mix, coalesce(force_download, 0), local_path, status FROM tracks WHERE id = ?1",
+            [track_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+        )?;
+
+        // where it came from, oldest source first; the first source with a folder decides where it goes
+        let items: Vec<(Option<String>, Option<String>)> = self
+            .conn
+            .prepare(
+                "SELECT i.source_url, s.folder FROM source_items i JOIN sources s ON s.id = i.source_id
+                 WHERE i.track_id = ?1 ORDER BY i.added_at, i.id",
+            )?
+            .query_map([track_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let folder = items
+            .iter()
+            .find_map(|(_, folder)| folder.clone().filter(|f| !f.is_empty()));
+        let folder = folder_for(&self.settings.library_dir, folder.as_deref());
+        // now, before the slow check: it's tried again every few seconds while the folder isn't there
+        std::fs::create_dir_all(&folder).with_context(|| format!("creating {}", folder.display()))?;
 
         // is it really what it claims to be? ("Download anyway" keeps it whatever it is)
         let checked = if self.settings.quality.check_downloads {
-            match quality::check_file(&src) {
+            match crate::no_panic(|| quality::check_file(&src)) {
                 Ok(checked) => Some(checked),
                 Err(e) => {
                     log::warn!("quality check failed for {}: {e:#}", src.display());
@@ -809,23 +916,11 @@ impl<S: Soulseek> Pipeline<S> {
                 return Ok(false);
             }
         }
-        // where it came from, oldest source first; the first source with a folder decides where it goes
-        let items: Vec<(Option<String>, Option<String>)> = self
-            .conn
-            .prepare(
-                "SELECT i.source_url, s.folder FROM source_items i JOIN sources s ON s.id = i.source_id
-                 WHERE i.track_id = ?1 ORDER BY i.added_at, i.id",
-            )?
-            .query_map([track_id], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<rusqlite::Result<_>>()?;
         let urls: Vec<String> = items
             .iter()
             .filter_map(|(url, _)| url.clone())
             .filter(|u| !u.is_empty())
             .collect();
-        let folder = items
-            .iter()
-            .find_map(|(_, folder)| folder.clone().filter(|f| !f.is_empty()));
         let info = TagInfo {
             artist: &artist,
             title: &title,
@@ -833,8 +928,12 @@ impl<S: Soulseek> Pipeline<S> {
             source_urls: &urls,
             track_id,
         };
-        let mut dest = import_file(&src, &folder_for(&self.settings.library_dir, folder.as_deref()), &info)?;
-        if upgrade && let Some(old) = &current {
+        let mut dest = import_file(&src, &folder, &info)?;
+        // a file that was in the library before (not one we downloaded) stays there
+        if upgrade
+            && status == TrackStatus::Imported.as_str()
+            && let Some(old) = &current
+        {
             dest = self.retire(old, dest)?;
         }
 
@@ -868,6 +967,7 @@ impl<S: Soulseek> Pipeline<S> {
             )?;
         }
         // the analysis threads leave it alone while it's analysed here, from the audio in hand
+        // (if one has it already, under the old file's name, it just does the work twice)
         let _claim = crate::analysis::claim(&dest);
         library_index::add_file(&self.conn, &dest)?;
         if let Some((report, audio)) = checked {
@@ -912,6 +1012,7 @@ impl<S: Soulseek> Pipeline<S> {
             return Ok(new);
         }
         library_index::forget_file(&self.conn, old)?;
+        let _writing = crate::library::writing();
         if let Err(e) = std::fs::remove_file(old) {
             log::warn!("could not delete the old {}: {e}", old.display());
             return Ok(new);
@@ -1164,10 +1265,11 @@ pub fn grade_file(conn: &Connection, settings: &Settings, path: &Path, report: &
         return Ok(());
     };
     let grade = report.grade(settings.quality.audible_khz);
-    let search: Option<String> =
-        conn.query_row("SELECT quality_search FROM tracks WHERE id = ?1", [track_id], |r| {
-            r.get(0)
-        })?;
+    let (search, status): (Option<String>, String) = conn.query_row(
+        "SELECT quality_search, status FROM tracks WHERE id = ?1",
+        [track_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
     conn.execute(
         "UPDATE tracks SET quality_grade = ?1 WHERE id = ?2",
         params![grade.as_str(), track_id],
@@ -1175,6 +1277,13 @@ pub fn grade_file(conn: &Connection, settings: &Settings, path: &Path, report: &
     // a hunt already going on (or asked for) carries on
     if !matches!(search.as_deref(), Some("upgrading" | "recheck")) {
         settle_quality(conn, settings, track_id, Some(grade))?;
+        // a file you had already is replaced only when you ask ("Look for better")
+        if status == TrackStatus::InLibrary.as_str() {
+            conn.execute(
+                "UPDATE tracks SET quality_search = 'exhausted' WHERE id = ?1 AND quality_search = 'upgrading'",
+                [track_id],
+            )?;
+        }
     }
     Ok(())
 }
@@ -1215,7 +1324,10 @@ fn after_failure(conn: &Connection, settings: &Settings, track_id: i64) -> Resul
         [track_id],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    if status == TrackStatus::Imported.as_str() {
+    if [TrackStatus::Imported, TrackStatus::InLibrary]
+        .iter()
+        .any(|s| s.as_str() == status)
+    {
         // a better version failed; the file we have stays
         return settle_quality(
             conn,
@@ -1266,6 +1378,8 @@ mod tests {
         cancelled: RefCell<Vec<String>>,
         transfers: RefCell<Vec<Transfer>>,
         fail_enqueue_for: HashSet<String>,
+        /// slskd doesn't answer, or isn't logged in.
+        offline: std::cell::Cell<bool>,
         /// `downloads()` fails, as when slskd answers with an error.
         fail_downloads: std::cell::Cell<bool>,
     }
@@ -1276,6 +1390,9 @@ mod tests {
             Ok(self.results.get(text).cloned().unwrap_or_default())
         }
         fn enqueue_download(&self, username: &str, filename: &str, _: i64) -> Result<()> {
+            if self.offline.get() {
+                bail!("cannot reach slskd");
+            }
             if self.fail_enqueue_for.contains(username) {
                 bail!("peer offline");
             }
@@ -1292,6 +1409,9 @@ mod tests {
             self.cancelled.borrow_mut().push(transfer_id.into());
             self.transfers.borrow_mut().retain(|t| t.id != transfer_id);
             Ok(())
+        }
+        fn online(&self) -> bool {
+            !self.offline.get()
         }
     }
 
@@ -1689,6 +1809,31 @@ mod tests {
     }
 
     #[test]
+    fn a_better_version_does_not_replace_a_file_you_had_already() {
+        let fake = FakeSlskd::with(&[(
+            "artist song",
+            vec![
+                resp("alice", GOOD, "flac", 300, true),
+                resp("dave", OTHER, "flac", 300, true),
+            ],
+        )]);
+        let (mut p, tid, dir) = setup(fake);
+        p.search_track(tid).unwrap();
+        finish_next(&mut p, dir.path(), 16_000.0, "t1");
+        let mine = PathBuf::from(quality_of(&p, tid).local_path.unwrap());
+        // as if it had been in the library before
+        p.conn().execute("UPDATE tracks SET status = 'in_library'", []).unwrap();
+        finish_next(&mut p, dir.path(), 30_000.0, "t2");
+        let t = quality_of(&p, tid);
+        assert_eq!(
+            (status(&p, tid), t.quality_grade.as_deref()),
+            (TrackStatus::Imported, Some("good"))
+        );
+        let better = PathBuf::from(t.local_path.unwrap());
+        assert!(better != mine && better.exists() && mine.exists());
+    }
+
+    #[test]
     fn when_nothing_better_comes_the_best_file_stays_flagged() {
         let fake = FakeSlskd::with(&[(
             "artist song",
@@ -1908,5 +2053,130 @@ mod tests {
         p.settings.library.skip_existing = false;
         p.lib_generation = None;
         assert_eq!(p.mark_in_library(None).unwrap(), 0);
+    }
+
+    #[test]
+    fn an_outage_costs_no_track_its_files() {
+        let peers = (0..5)
+            .map(|i| resp(&format!("u{i}"), GOOD, "flac", 300, true))
+            .collect();
+        let (mut p, tid, _dir) = setup(FakeSlskd::with(&[("artist song", peers)]));
+        p.search_track(tid).unwrap();
+        p.client().offline.set(true);
+        for _ in 0..3 {
+            assert!(p.start_downloads().is_err());
+        }
+        assert_eq!(status(&p, tid), TrackStatus::Matched);
+        let failed: i64 = p
+            .conn()
+            .query_row("SELECT count(*) FROM candidates WHERE failed = 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(failed, 0);
+        // back again: it just goes on
+        p.client().offline.set(false);
+        assert_eq!(p.start_downloads().unwrap(), 1);
+    }
+
+    #[test]
+    fn searching_again_stops_the_running_download() {
+        let fake = FakeSlskd::with(&[(
+            "artist song",
+            vec![
+                resp("alice", GOOD, "flac", 300, true),
+                resp("bob", SECOND, "mp3", 300, true),
+            ],
+        )]);
+        let (mut p, tid, _dir) = setup(fake);
+        p.search_track(tid).unwrap();
+        p.start_downloads().unwrap();
+        p.client().set_state("alice", GOOD, "InProgress", 40.0, "t1");
+        p.poll_downloads().unwrap();
+
+        crate::actions::search_again(p.conn(), tid, None).unwrap();
+        assert_eq!(status(&p, tid), TrackStatus::New);
+        p.search_track(tid).unwrap(); // finds alice's file again, but that one was given up
+        p.poll_downloads().unwrap();
+        assert_eq!(*p.client().cancelled.borrow(), ["t1"]);
+        p.poll_downloads().unwrap();
+        assert_eq!(p.client().cancelled.borrow().len(), 1, "told once");
+        p.start_downloads().unwrap();
+        let users: Vec<String> = p.client().enqueued.borrow().iter().map(|e| e.0.clone()).collect();
+        assert_eq!(users, ["alice", "bob"]);
+    }
+
+    #[test]
+    fn a_new_search_keeps_the_row_of_a_running_download() {
+        let fake = FakeSlskd::with(&[("artist song", vec![resp("alice", GOOD, "flac", 300, true)])]);
+        let (mut p, tid, dir) = setup(fake);
+        p.search_track(tid).unwrap();
+        p.start_downloads().unwrap();
+        p.search_track(tid).unwrap();
+        downloaded(dir.path(), GOOD);
+        p.client().set_state("alice", GOOD, "Completed, Succeeded", 100.0, "t1");
+        assert_eq!(p.poll_downloads().unwrap().imported, 1);
+    }
+
+    #[test]
+    fn a_download_that_cannot_be_filed_does_not_hold_up_the_others() {
+        const TUNE: &str = "@@b\\M\\Other - Tune.flac";
+        let fake = FakeSlskd::with(&[
+            ("artist song", vec![resp("alice", GOOD, "flac", 300, true)]),
+            ("other tune", vec![resp("bob", TUNE, "flac", 300, true)]),
+        ]);
+        let (mut p, first, dir) = setup(fake);
+        let second = rows::track(p.conn(), "Other", "Tune", None, Some(300.0));
+        for id in [first, second] {
+            p.search_track(id).unwrap();
+        }
+        p.start_downloads().unwrap();
+        for (user, file, id) in [("alice", GOOD, "t1"), ("bob", TUNE, "t2")] {
+            downloaded(dir.path(), file);
+            p.client().set_state(user, file, "Completed, Succeeded", 100.0, id);
+        }
+        // the first one's folder can't be made: a file is in the way
+        let src = rows::source(p.conn(), "Likes");
+        rows::item(p.conn(), src, first, Some(0));
+        let blocked = testutil::write(&dir.path().join("blocked"), b"x");
+        p.conn()
+            .execute(
+                "UPDATE sources SET folder = ?1",
+                [blocked.join("sub").to_str().unwrap()],
+            )
+            .unwrap();
+        let error = p.poll_downloads().unwrap_err();
+        assert!(format!("{error:#}").contains("Song.flac"), "{error:#}");
+        assert_eq!(status(&p, second), TrackStatus::Imported);
+        assert_eq!(status(&p, first), TrackStatus::Downloading);
+        // once the folder can be made, it's filed too
+        std::fs::remove_file(&blocked).unwrap();
+        assert_eq!(p.poll_downloads().unwrap().imported, 1);
+        assert_eq!(status(&p, first), TrackStatus::Imported);
+    }
+
+    #[test]
+    fn a_better_version_of_a_file_you_had_already_leaves_yours_in_place() {
+        let fake = FakeSlskd::with(&[("artist song", vec![resp("alice", GOOD, "flac", 300, true)])]);
+        let (mut p, tid, dir) = setup(fake);
+        let mine = testutil::write(&dir.path().join("library/mine.mp3"), &testutil::minimal_mp3());
+        p.conn()
+            .execute(
+                "UPDATE tracks SET status = 'in_library', local_path = ?1, quality_grade = 'audible'",
+                [mine.to_str().unwrap()],
+            )
+            .unwrap();
+        crate::actions::look_for_better(p.conn(), &[tid]).unwrap();
+        p.tick().unwrap(); // searches, and starts the download
+        assert_eq!(p.client().enqueued.borrow().len(), 1);
+        assert_eq!(status(&p, tid), TrackStatus::InLibrary);
+        // it fails: yours is still the track's file
+        p.client().set_state("alice", GOOD, "Completed, Errored", 0.0, "t1");
+        p.poll_downloads().unwrap();
+        assert_eq!(status(&p, tid), TrackStatus::InLibrary);
+        assert!(mine.exists());
+        let search: String = p
+            .conn()
+            .query_row("SELECT quality_search FROM tracks", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(search, "exhausted");
     }
 }

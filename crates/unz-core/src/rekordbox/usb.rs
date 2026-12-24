@@ -11,11 +11,14 @@
 //! PIONEER/unz-unz.json                      what we wrote (for the next update)
 //! ```
 //!
-//! Updating is incremental: audio files are copied only when new or changed,
-//! files we put there earlier and that are no longer wanted are removed, and the
+//! Updating is incremental: audio files are copied only when new or changed, the
 //! databases and analysis files are rebuilt each time (in a temporary folder,
-//! moved into place at the end). A `PIONEER` folder that Rekordbox made is never
-//! overwritten: you're asked first, and it's kept as `PIONEER.backup-<time>`.
+//! moved into place at the end), and last, files we put there earlier and that are
+//! no longer wanted are removed. So a stick pulled out halfway, or an export that
+//! fails, leaves the library that was there. `unz-unz.json` is written before the
+//! first file is copied: the stick counts as ours, and the next export goes on.
+//! A `PIONEER` folder that Rekordbox made is never overwritten: you're asked first,
+//! and it's kept as `PIONEER.backup-<time>`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -99,6 +102,36 @@ struct Stamp {
     /// Milliseconds (whole numbers survive JSON exactly; floats may not).
     mtime_ms: i64,
     source: String,
+}
+
+impl Stamp {
+    /// For a file that's still to be copied: like no real file, so the next export
+    /// copies it if this one doesn't get that far.
+    fn pending(source: &Stamp) -> Stamp {
+        Stamp {
+            size: 0,
+            mtime_ms: 0,
+            source: source.source.clone(),
+        }
+    }
+}
+
+impl Marker {
+    /// Written beside and renamed: never half a file.
+    fn save(&self, path: &Path) -> Result<()> {
+        let part = path.with_extension("json.part");
+        fs::write(&part, serde_json::to_vec_pretty(self)?).with_context(|| format!("writing {}", part.display()))?;
+        fs::rename(&part, path).with_context(|| format!("writing {}", path.display()))
+    }
+}
+
+/// Only what's inside `Contents` is ours to delete. The list of files is read from
+/// the stick, where anyone can have changed it: `/../x` would be a file outside.
+fn is_music_path(usb_path: &str) -> bool {
+    use std::path::Component;
+    usb_path.strip_prefix("/Contents/").is_some_and(|rest| {
+        !rest.contains(['\\', ':']) && Path::new(rest).components().all(|c| matches!(c, Component::Normal(_)))
+    })
 }
 
 fn stamp(path: &Path) -> Result<Stamp> {
@@ -531,9 +564,12 @@ pub fn export(
         .filter(|(p, s)| old.files.get(*p) != Some(s))
         .map(|(_, s)| s.size)
         .sum();
+    let mut tight = false;
     if let Some(free) = free_space(root) {
         // the analysis files and databases take a few MB more
         let spare = 64 * 1024 * 1024;
+        // about half a MB per track: is there room for the new ones beside the old?
+        tight = needed + spare + export.tracks.len() as u64 * 500_000 > free;
         if needed + spare > free {
             bail!(
                 "not enough space on {}: {:.0} MB to copy, {:.0} MB free",
@@ -543,6 +579,18 @@ pub fn export(
             );
         }
     }
+    // from here on the stick is ours; what's on it is noted as it gets there
+    fs::create_dir_all(&pioneer)?;
+    let mut on_stick = Marker {
+        files: old.files.clone(),
+        ..new.clone()
+    };
+    for (path, source) in paths.iter().zip(&stamps) {
+        if old.files.get(path) != Some(source) {
+            on_stick.files.insert(path.clone(), Stamp::pending(source));
+        }
+    }
+    on_stick.save(&marker_path)?;
     let total = export.tracks.len().max(1) as f32;
     for (i, ((t, usb_path), source)) in export.tracks.iter().zip(&paths).zip(stamps).enumerate() {
         progress(0.7 * i as f32 / total, &format!("Copying {}", t.title));
@@ -559,11 +607,37 @@ pub fn export(
             fs::rename(&partial, &dest)?;
             report.copied += 1;
             report.bytes_copied += source.size;
+            on_stick.files.insert(usb_path.clone(), source.clone());
+            if report.copied.is_multiple_of(25) {
+                on_stick.save(&marker_path)?;
+            }
         }
         new.files.insert(usb_path.clone(), source);
     }
+    on_stick.save(&marker_path)?;
+
+    // ---- analysis files, covers and databases: rebuilt every time, then swapped in
+    let temp = pioneer.join(".unz-temp");
+    let _ = fs::remove_file(&temp);
+    let _ = fs::remove_dir_all(&temp);
+    fs::create_dir_all(&temp)?;
+    if tight {
+        // no room for both: the old ones have to go first
+        for dir in REBUILT {
+            let _ = fs::remove_dir_all(pioneer.join(dir));
+        }
+    }
+    let built = build(&temp, export, &paths, options, &mut report, progress).and_then(|()| swap_in(&temp, &pioneer));
+    let _ = fs::remove_dir_all(&temp);
+    built?;
+
+    // ---- the old library is gone: now the music only it had can go too
     let contents = root.join("Contents");
     for gone in old.files.keys().filter(|p| !new.files.contains_key(*p)) {
+        if !is_music_path(gone) {
+            log::warn!("not removing {gone:?}, listed on the stick: it isn't music we put there");
+            continue;
+        }
         let file = local(root, gone);
         if fs::remove_file(&file).is_ok() {
             report.removed += 1;
@@ -572,17 +646,31 @@ pub fn export(
             prune(dir, &contents);
         }
     }
+    new.save(&marker_path)?;
+    progress(1.0, "Done");
+    Ok(report)
+}
 
-    // ---- analysis files, covers and databases: rebuilt every time
-    for dir in ["USBANLZ", "Artwork", "rekordbox"] {
-        let _ = fs::remove_dir_all(pioneer.join(dir));
-    }
-    fs::create_dir_all(pioneer.join("rekordbox"))?;
+/// The folders in `PIONEER` that every export makes anew.
+const REBUILT: [&str; 3] = ["USBANLZ", "Artwork", "rekordbox"];
+
+/// Makes the analysis files, covers and databases in `temp`, laid out as on the
+/// stick (`<temp>/PIONEER/...`).
+fn build(
+    temp: &Path,
+    export: &Export,
+    paths: &[String],
+    options: &UsbOptions,
+    report: &mut Report,
+    progress: &mut dyn FnMut(f32, &str),
+) -> Result<()> {
+    let databases = temp.join("PIONEER").join("rekordbox");
+    fs::create_dir_all(&databases)?;
     let mut placed = Vec::new();
     progress(0.75, "Writing analysis files");
-    let artwork = write_artwork(root, export, &mut report);
-    for ((t, usb_path), art) in export.tracks.iter().zip(&paths).zip(artwork) {
-        let analysis_path = anlz::write(root, usb_path, t)?;
+    let artwork = write_artwork(temp, export, report);
+    for ((t, usb_path), art) in export.tracks.iter().zip(paths).zip(artwork) {
+        let analysis_path = anlz::write(temp, usb_path, t)?;
         placed.push(Placed {
             track: t,
             usb_path: usb_path.clone(),
@@ -590,29 +678,78 @@ pub fn export(
             artwork: art,
         });
     }
-    let temp = pioneer.join(".unz-temp");
-    let _ = fs::remove_dir_all(&temp);
-    fs::create_dir_all(&temp)?;
     let date = chrono::Local::now().format("%Y-%m-%d").to_string();
+    // each in a folder of its own: the libraries may leave working files behind
+    let work = temp.join("work");
+    fs::create_dir_all(&work)?;
     if options.device_library {
         progress(0.85, "Writing the Device Library (export.pdb)");
-        device_library(&temp, &placed, export, &date).context("writing export.pdb")?;
+        device_library(&work, &placed, export, &date).context("writing export.pdb")?;
         for name in ["export.pdb", "exportExt.pdb"] {
-            if temp.join(name).exists() {
-                fs::rename(temp.join(name), pioneer.join("rekordbox").join(name))?;
+            if work.join(name).exists() {
+                fs::rename(work.join(name), databases.join(name))?;
             }
         }
     }
     if options.one_library {
         progress(0.92, "Writing OneLibrary (exportLibrary.db)");
-        let file = temp.join("exportLibrary.db");
+        let file = work.join("exportLibrary.db");
         one_library(&file, &placed, export).context("writing exportLibrary.db")?;
-        fs::rename(&file, pioneer.join("rekordbox").join("exportLibrary.db"))?;
+        fs::rename(&file, databases.join("exportLibrary.db"))?;
     }
-    let _ = fs::remove_dir_all(&temp);
-    fs::write(&marker_path, serde_json::to_vec_pretty(&new)?)?;
-    progress(1.0, "Done");
-    Ok(report)
+    Ok(())
+}
+
+/// Puts what `build` made in place of the old folders. Only renames, so it takes a
+/// moment even on a slow stick; the old ones are deleted with `temp` afterwards.
+/// When one can't be replaced (Windows: a file in it is open in another program),
+/// the ones before it are put back: the library is all old or all new.
+fn swap_in(temp: &Path, pioneer: &Path) -> Result<()> {
+    let old = temp.join("old");
+    fs::create_dir_all(&old)?;
+    for (n, dir) in REBUILT.iter().enumerate() {
+        if let Err(e) = swap_folder(&temp.join("PIONEER").join(dir), &pioneer.join(dir), &old.join(dir)) {
+            for (i, dir) in REBUILT[..=n].iter().enumerate().rev() {
+                let current = pioneer.join(dir);
+                // the one that failed may still be where it was
+                if !old.join(dir).exists() || (i == n && current.exists()) {
+                    continue;
+                }
+                let _ = fs::remove_dir_all(&current);
+                if let Err(e) = rename_folder(&old.join(dir), &current) {
+                    log::error!("could not put {} back: {e}", current.display());
+                }
+            }
+            return Err(e.context("the stick's library couldn't be replaced (is it open in another program?)"));
+        }
+    }
+    Ok(())
+}
+
+/// Renames a folder. Windows refuses while any file in it is open, and a virus
+/// scanner opens files just after they're written: so not at the first refusal.
+fn rename_folder(from: &Path, to: &Path) -> std::io::Result<()> {
+    const TRIES: u32 = 10;
+    let mut n = 1;
+    loop {
+        match fs::rename(from, to) {
+            Err(e) if n < TRIES && e.kind() == std::io::ErrorKind::PermissionDenied => {
+                n += 1;
+                std::thread::sleep(std::time::Duration::from_millis(300));
+            }
+            other => return other,
+        }
+    }
+}
+
+fn swap_folder(new: &Path, current: &Path, old: &Path) -> Result<()> {
+    if current.exists() {
+        rename_folder(current, old).with_context(|| format!("moving {} aside", current.display()))?;
+    }
+    if new.exists() {
+        rename_folder(new, current).with_context(|| format!("putting {} in place", current.display()))?;
+    }
+    Ok(())
 }
 
 /// A drive that looks like a USB stick or card.
@@ -793,6 +930,7 @@ mod tests {
             .map(|c| c.title)
             .collect();
         assert_eq!(order, vec!["Fen", "Lowfield"]);
+        drop(lib); // Windows: an open file keeps its folder from being replaced
 
         // again: nothing copied; one track dropped: its file goes
         let r = export(&stick, &export_data, &UsbOptions::default(), &mut |_, _| {})?;
@@ -823,6 +961,104 @@ mod tests {
         let backup = r.backup.unwrap();
         assert_eq!(fs::read(backup.join("rekordbox/export.pdb"))?, b"theirs");
         assert!(check(&stick)?.ours);
+        Ok(())
+    }
+
+    /// As when the stick is pulled out: everything stops at `at` (0 to 1).
+    fn stopped_at(at: f32, stick: &Path, data: &Export) {
+        let run = std::panic::AssertUnwindSafe(|| {
+            export(stick, data, &UsbOptions::default(), &mut |done, _| {
+                assert!(done < at, "pulled out")
+            })
+        });
+        assert!(std::panic::catch_unwind(run).is_err());
+    }
+
+    #[test]
+    fn an_export_cut_short_leaves_the_library_that_was_there() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let stick = dir.path().join("stick");
+        fs::create_dir_all(&stick)?;
+        let mut data = sample(dir.path());
+        export(&stick, &data, &UsbOptions::default(), &mut |_, _| {})?;
+        data.tracks.truncate(1);
+        data.playlists[0].tracks = vec![0];
+        for at in [0.8, 0.9] {
+            stopped_at(at, &stick, &data);
+            let c = check(&stick)?;
+            assert!(c.problems.is_empty(), "stopped at {at}: {:?}", c.problems);
+            assert_eq!(c.device_library, Some((2, 1)), "stopped at {at}");
+        }
+        let r = export(&stick, &data, &UsbOptions::default(), &mut |_, _| {})?;
+        assert_eq!((r.copied, r.kept, r.removed), (0, 1, 1));
+        assert_eq!(check(&stick)?.device_library, Some((1, 1)));
+        assert!(!stick.join("PIONEER/.unz-temp").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_first_export_cut_short_goes_on_next_time() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let stick = dir.path().join("stick");
+        fs::create_dir_all(&stick)?;
+        let data = sample(dir.path());
+        stopped_at(0.3, &stick, &data); // after the first of the two files
+        // not taken for a library Rekordbox made
+        let r = export(&stick, &data, &UsbOptions::default(), &mut |_, _| {})?;
+        assert_eq!(r.copied + r.kept, 2);
+        assert!(check(&stick)?.problems.is_empty());
+        let r = export(&stick, &data, &UsbOptions::default(), &mut |_, _| {})?;
+        assert_eq!((r.copied, r.kept), (0, 2));
+        Ok(())
+    }
+
+    #[test]
+    fn a_changed_list_on_the_stick_deletes_nothing_outside_it() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let stick = dir.path().join("stick");
+        fs::create_dir_all(&stick)?;
+        let data = sample(dir.path());
+        export(&stick, &data, &UsbOptions::default(), &mut |_, _| {})?;
+        let outside = testutil::write(&dir.path().join("mine.txt"), b"mine");
+        let marker = stick.join("PIONEER").join(MARKER);
+        let mut list: Marker = serde_json::from_slice(&fs::read(&marker)?)?;
+        let any = list.files.values().next().unwrap().clone();
+        for path in ["/../mine.txt", "/Contents/../../mine.txt"] {
+            list.files.insert(path.into(), any.clone());
+        }
+        list.save(&marker)?;
+        assert_eq!(
+            export(&stick, &data, &UsbOptions::default(), &mut |_, _| {})?.removed,
+            0
+        );
+        assert!(outside.exists());
+        for bad in ["/PIONEER/x", "C:/x", "/Contents/C:/x", "/Contents/a\\..\\..\\x"] {
+            assert!(!is_music_path(bad), "{bad}");
+        }
+        assert!(is_music_path("/Contents/Kesta/Lowfield EP/a.flac"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_replaced_leaves_all_the_old_ones() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (temp, pioneer) = (dir.path().join("temp"), dir.path().join("PIONEER"));
+        for name in REBUILT {
+            testutil::write(&temp.join("PIONEER").join(name).join("x"), b"new");
+            testutil::write(&pioneer.join(name).join("x"), b"old");
+        }
+        // in the way of the last one: it can't be moved aside
+        testutil::write(&temp.join("old/rekordbox/in the way"), b"");
+        assert!(swap_in(&temp, &pioneer).is_err());
+        for name in REBUILT {
+            assert_eq!(fs::read(pioneer.join(name).join("x"))?, b"old", "{name}");
+        }
+        fs::remove_dir_all(temp.join("old"))?;
+        for name in REBUILT {
+            testutil::write(&temp.join("PIONEER").join(name).join("x"), b"new");
+        }
+        swap_in(&temp, &pioneer)?;
+        assert_eq!(fs::read(pioneer.join("rekordbox/x"))?, b"new");
         Ok(())
     }
 }
