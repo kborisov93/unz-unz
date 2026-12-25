@@ -4,7 +4,7 @@ What changed in each version of unz-unz. The downloads are on the
 [Releases](https://github.com/kborisov93/unz-unz/releases) page; the Windows and Mac
 downloads update themselves.
 
-## 0.1.5 (not released yet)
+## 0.1.5 (2026-12-25)
 
 ### New
 - **See and steer the analysis.** A button at the top says how many files are analysed and pauses

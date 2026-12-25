@@ -237,7 +237,7 @@ add the server and restart Claude:
 {
   "mcpServers": {
     "unz-unz": {
-      "command": "C:\\Users\\you\\unz-unz-0.1.4-windows-x64\\unz.exe",
+      "command": "C:\\Users\\you\\unz-unz-0.1.5-windows-x64\\unz.exe",
       "args": ["mcp"]
     }
   }
@@ -247,7 +247,7 @@ add the server and restart Claude:
 Use the path of `unz.exe` in the folder you unzipped. On a Mac, use
 `/Applications/unz-unz.app/Contents/MacOS/unz`.
 
-**Claude Code:** `claude mcp add unz-unz -- "C:\Users\you\unz-unz-0.1.4-windows-x64\unz.exe" mcp`
+**Claude Code:** `claude mcp add unz-unz -- "C:\Users\you\unz-unz-0.1.5-windows-x64\unz.exe" mcp`
 
 The tools:
 - `overview`, `find_tracks` (by text, status, source, "artist is the channel", downloaded or
