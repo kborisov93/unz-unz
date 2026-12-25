@@ -55,6 +55,8 @@ pub struct Release {
     pub version: String,
     /// The release's page, for its notes.
     pub page: String,
+    /// What changed, as Markdown.
+    pub notes: String,
     /// The zip for this system and its checksum file, when the release has them.
     pub zip: Option<String>,
     pub sha256: Option<String>,
@@ -92,6 +94,7 @@ fn parse_named(json: &serde_json::Value, current: &str, name: fn(&str) -> String
     let zip_name = name(&version);
     Some(Release {
         page: json["html_url"].as_str().unwrap_or_default().to_owned(),
+        notes: json["body"].as_str().unwrap_or_default().trim().to_owned(),
         zip: asset(&zip_name),
         sha256: asset(&format!("{zip_name}.sha256")),
         version,
@@ -306,6 +309,7 @@ mod tests {
         let answer = json!({
             "tag_name": "v0.2.0",
             "html_url": "https://example.org/releases/v0.2.0",
+            "body": "### New\n- A thing\n",
             "assets": [
                 {"name": "unz-unz-0.2.0-windows-x64.zip", "browser_download_url": "https://example.org/z"},
                 {"name": "unz-unz-0.2.0-windows-x64.zip.sha256", "browser_download_url": "https://example.org/s"},
@@ -314,6 +318,7 @@ mod tests {
         let windows = |v: &str| format!("unz-unz-{v}-windows-x64.zip");
         let release = parse_named(&answer, "0.1.0", windows).unwrap();
         assert_eq!(release.version, "0.2.0");
+        assert_eq!(release.notes, "### New\n- A thing");
         assert_eq!(release.zip.as_deref(), Some("https://example.org/z"));
         assert_eq!(release.sha256.as_deref(), Some("https://example.org/s"));
         assert_eq!(parse_named(&answer, "0.2.0", windows), None);

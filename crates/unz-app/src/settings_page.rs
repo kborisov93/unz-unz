@@ -533,9 +533,9 @@ impl Render for SettingsPage {
             .child(check(
                 "check-updates",
                 if unz_core::update::self_updating() {
-                    "Keep unz-unz up to date (looks on GitHub once a day and installs new versions)"
+                    "Look for a new version at every start, and ask before installing it"
                 } else {
-                    "Tell me when there's a new version (looks on GitHub once a day)"
+                    "Tell me when there's a new version (looks on GitHub at every start)"
                 },
                 form.check_updates,
                 |f, v| f.check_updates = v,

@@ -306,6 +306,8 @@ pub struct AppData {
     /// A short confirmation ("Saved."), shown for a few seconds.
     notice: Option<(SharedString, Instant)>,
     engine: Option<Engine>,
+    /// The USB page is writing to or reading a stick: not the moment to restart.
+    pub stick_busy: bool,
     _refresh: Task<()>,
     _quit: Subscription,
 }
@@ -388,6 +390,7 @@ impl AppData {
             error: None,
             notice: None,
             engine,
+            stick_busy: false,
             _refresh: refresh,
             _quit: quit,
         }

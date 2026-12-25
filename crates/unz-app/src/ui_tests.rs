@@ -6,8 +6,8 @@ use std::path::Path;
 use gpui_kit::test::{ClickOptions, TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 // not all of it: GPUI has a `test` of its own
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, ElementId, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    PlatformInput, SharedString, TestAppContext, Window, px, size,
+    AnyWindowHandle, AppContext as _, ElementId, Entity, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PlatformInput, SharedString, TestAppContext, Window, px, size,
 };
 use rusqlite::Connection;
 use unz_core::config::Settings;
@@ -15,6 +15,7 @@ use unz_core::db::Database;
 use unz_core::rekordbox::usb;
 use unz_core::{analysis, library_index, own_playlists, store};
 
+use crate::updater::Updater;
 use crate::workspace::Workspace;
 
 /// A second of silence.
@@ -40,6 +41,7 @@ struct App<'a> {
     cx: &'a mut TestAppContext,
     conn: Connection,
     dir: tempfile::TempDir,
+    updater: Entity<Updater>,
 }
 
 /// The app with a library of three files that aren't in any list.
@@ -73,8 +75,10 @@ fn app_of_size(cx: &mut TestAppContext, width: f32, height: f32) -> App<'_> {
     };
     cx.executor().allow_parking();
     cx.update(gpui_kit::init);
+    let mut updater = None;
     let window = cx.open_window(size(px(width), px(height)), |window, cx| {
         let workspace = cx.new(|cx| Workspace::new(settings, db, window, cx));
+        updater = Some(workspace.read(cx).updater.clone());
         gpui_kit::base::Root::new(workspace, window, cx)
     });
     let mut app = App {
@@ -82,6 +86,7 @@ fn app_of_size(cx: &mut TestAppContext, width: f32, height: f32) -> App<'_> {
         cx,
         conn,
         dir,
+        updater: updater.unwrap(),
     };
     app.settle();
     app
@@ -304,4 +309,58 @@ fn shift_ticks_everything_in_between(cx: &mut TestAppContext) {
     app.settle();
     app.click("picked-analyse");
     assert_eq!(analysis::asked(&app.conn).unwrap().len(), 3);
+}
+
+#[gpui_kit::test]
+fn a_new_version_is_offered_not_forced(cx: &mut TestAppContext) {
+    let mut app = app_of_size(cx, 760.0, 480.0);
+    let updater = app.updater.clone();
+    let release = unz_core::update::Release {
+        version: "99.0.0".into(),
+        page: String::new(),
+        notes: "### New\n- A thing".into(),
+        // nobody listens there: getting it fails
+        zip: Some("http://127.0.0.1:1/unz.zip".into()),
+        sha256: Some("http://127.0.0.1:1/unz.zip.sha256".into()),
+    };
+    // a build from source can't replace itself: no question, only the link
+    let found = |app: &mut App, ask: bool| {
+        let (updater, release) = (updater.clone(), release.clone());
+        app.with(|window, cx| updater.update(cx, |u, cx| u.found(release, ask, window, cx)));
+        app.settle();
+    };
+    found(&mut app, true);
+    assert!(app.there("update") && !app.there("update-now"));
+
+    // while the app is in use, only the button
+    app.with(|_, cx| updater.update(cx, |u, _| u.can_install = true));
+    found(&mut app, false);
+    assert!(!app.there("update-now"));
+
+    // at the start, the question; "Later" leaves the button, which asks again
+    found(&mut app, true);
+    assert!(app.there("update-now"));
+    app.click("update-later");
+    assert!(!app.there("update-now"));
+    app.click("update");
+    assert!(app.there("update-now"));
+
+    // closed with the keyboard, the button still asks again
+    app.with(|window, cx| window.press("escape", cx));
+    app.settle();
+    assert!(!app.there("update-now"));
+    app.click("update");
+    let at = app.with(|window, _| window.find("update-now").bounds());
+    assert!(at.bottom() <= px(480.0) && at.right() <= px(760.0), "{at:?}");
+
+    // a download that fails says so, and can be tried again
+    app.click("update-now");
+    for _ in 0..100 {
+        if app.there("update-now") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        app.settle();
+    }
+    app.click_label("Try again");
 }

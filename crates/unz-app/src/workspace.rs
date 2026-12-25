@@ -59,7 +59,7 @@ pub struct Workspace {
     usb: Entity<UsbPage>,
     track: Entity<TrackPage>,
     player: Entity<PlayerBar>,
-    updater: Entity<Updater>,
+    pub(crate) updater: Entity<Updater>,
     page: Page,
     /// Where "Back" on a track's page goes.
     previous: Page,
@@ -114,7 +114,7 @@ impl Workspace {
         let usb = cx.new(|cx| UsbPage::new(data.clone(), window, cx));
         let settings = cx.new(|cx| SettingsPage::new(data.clone(), window, cx));
         let track = cx.new(|cx| TrackPage::new(data.clone(), player.clone(), window, cx));
-        let updater = cx.new(|cx| Updater::new(data.clone(), cx));
+        let updater = cx.new(|cx| Updater::new(data.clone(), window, cx));
         let subscriptions = vec![
             // redraw the header when new data arrives
             cx.observe(&data, |_, _, cx| cx.notify()),

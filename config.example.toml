@@ -103,7 +103,8 @@ sync_interval_min = 360 # re-read sources every 6 hours
 # write_genre = true
 
 [updates]
-# look on GitHub once a day for a new version (the Windows download installs it itself)
+# look on GitHub for a new version at every start, and once a day while the app is open
+# (the Windows and Mac downloads ask, then install it themselves)
 # check = true
 
 [usb]

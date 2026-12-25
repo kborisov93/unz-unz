@@ -146,6 +146,13 @@ impl UsbPage {
         });
     }
 
+    fn stick_busy(&self, busy: bool, cx: &mut Context<Self>) {
+        self.data.update(cx, |d, cx| {
+            d.stick_busy = busy;
+            cx.notify();
+        });
+    }
+
     /// Runs `job` in the background, redrawing while it reports progress.
     fn start(
         &mut self,
@@ -154,6 +161,7 @@ impl UsbPage {
     ) {
         let progress = Arc::new(Mutex::new(Progress::default()));
         self.running = Some(progress.clone());
+        self.stick_busy(true, cx);
         self.outcome = None;
         let shared = progress.clone();
         let work = cx.background_spawn(async move {
@@ -167,6 +175,7 @@ impl UsbPage {
             let outcome = work.await;
             this.update(cx, |page, cx| {
                 page.running = None;
+                page.stick_busy(false, cx);
                 page.outcome = Some(outcome);
                 page.drives = usb::drives(); // free space changed
                 cx.notify();
