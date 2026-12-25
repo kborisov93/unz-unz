@@ -4,7 +4,7 @@ What changed in each version of unz-unz. The downloads are on the
 [Releases](https://github.com/kborisov93/unz-unz/releases) page; the Windows and Mac
 downloads update themselves.
 
-## 0.1.6 (not released yet)
+## 0.1.6 (2026-12-25)
 
 ### Changed
 - **The app asks before it updates.** It looks for a new version as soon as it starts, shows what
