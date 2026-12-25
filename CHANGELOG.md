@@ -4,7 +4,7 @@ What changed in each version of unz-unz. The downloads are on the
 [Releases](https://github.com/kborisov93/unz-unz/releases) page; the Windows and Mac
 downloads update themselves.
 
-## 0.1.4 (not released yet)
+## 0.1.4 (2026-12-25)
 
 ### New
 - **A beat grid that sits on the beat.** It's found in a new way: a small neural network
