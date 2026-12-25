@@ -19,6 +19,7 @@ pub mod matcher;
 pub mod mcp;
 pub mod models;
 pub mod normalize;
+pub mod own_playlists;
 pub mod pipeline;
 pub mod playlists;
 pub mod quality;

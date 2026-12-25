@@ -28,6 +28,7 @@ use crate::analysis::key::Key;
 use crate::analysis::waveform::{SLICES_PER_SECOND, Slice, Waveform};
 use crate::config::Settings;
 use crate::library_index;
+use crate::own_playlists;
 use crate::store;
 use crate::tagging::{self, Field};
 
@@ -281,18 +282,47 @@ pub fn comment(t: &ExportTrack) -> String {
     energy.into_iter().chain(tags).collect::<Vec<_>>().join(" ")
 }
 
-/// The tracks and playlists to export. `sources` empty: every track that has
-/// a file, and every source as a playlist; otherwise only those sources.
-pub fn collect(conn: &Connection, _settings: &Settings, sources: &[i64]) -> Result<Export> {
+/// What to export: these sources and the user's playlists (by number), each as a
+/// playlist. Neither: every track that has a file, and all lists.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Selection {
+    pub sources: Vec<i64>,
+    pub playlists: Vec<i64>,
+}
+
+impl Selection {
+    pub fn is_everything(&self) -> bool {
+        self.sources.is_empty() && self.playlists.is_empty()
+    }
+}
+
+/// The tracks and playlists to export: the user's playlists first, then the sources.
+pub fn collect(conn: &Connection, _settings: &Settings, what: &Selection) -> Result<Export> {
+    let everything = what.is_everything();
     let all_sources: Vec<(i64, String)> = conn
         .prepare("SELECT id, coalesce(nullif(name, ''), url) FROM sources ORDER BY id")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
-    let chosen: Vec<(i64, String)> = if sources.is_empty() {
-        all_sources
-    } else {
-        all_sources.into_iter().filter(|(id, _)| sources.contains(id)).collect()
-    };
+    // (name, track ids) of each list
+    let mut lists: Vec<(String, Vec<i64>)> = own_playlists::all(conn)?
+        .into_iter()
+        .filter(|p| everything || what.playlists.contains(&p.id))
+        .map(|p| (p.name, p.tracks))
+        .collect();
+    for (id, name) in all_sources {
+        if !everything && !what.sources.contains(&id) {
+            continue;
+        }
+        let ids = conn
+            .prepare(
+                "SELECT i.track_id FROM source_items i WHERE i.source_id = ?1 AND i.removed_at IS NULL
+                   AND i.track_id IS NOT NULL
+                 ORDER BY coalesce(i.position, 1000000), i.id",
+            )?
+            .query_map([id], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        lists.push((name, ids));
+    }
 
     let mut export = Export::default();
     let mut index: HashMap<i64, Option<usize>> = HashMap::new();
@@ -318,24 +348,16 @@ pub fn collect(conn: &Connection, _settings: &Settings, sources: &[i64]) -> Resu
         Ok(i)
     };
 
-    if sources.is_empty() {
+    if everything {
         let ids: Vec<i64> = conn
-            .prepare("SELECT id FROM tracks WHERE local_path IS NOT NULL ORDER BY artist, title")?
+            .prepare("SELECT id FROM tracks WHERE local_path IS NOT NULL AND kind != 'file' ORDER BY artist, title")?
             .query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         for id in ids {
             add(&mut export, id)?;
         }
     }
-    for (source_id, name) in chosen {
-        let ids: Vec<i64> = conn
-            .prepare(
-                "SELECT i.track_id FROM source_items i WHERE i.source_id = ?1 AND i.removed_at IS NULL
-                   AND i.track_id IS NOT NULL
-                 ORDER BY coalesce(i.position, 1000000), i.id",
-            )?
-            .query_map([source_id], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
+    for (name, ids) in lists {
         let mut tracks = Vec::new();
         for id in ids {
             if let Some(i) = add(&mut export, id)?
@@ -453,5 +475,51 @@ pub(crate) mod tests {
             delayed(wave, 1152.0 / 44_100.0).slices.iter().position(|s| s.peak == 9),
             Some(4)
         );
+    }
+
+    #[test]
+    fn own_playlists_are_exported_in_their_order() -> Result<()> {
+        use crate::testutil::{flac, rows};
+        let dir = tempfile::tempdir()?;
+        let conn = crate::db::Database::memory()?;
+        let track = |title: &str, file: bool| -> i64 {
+            let id = rows::track(&conn, "Kesta", title, None, None);
+            if file {
+                let path = flac(&dir.path().join(format!("{title}.flac")), &[("title", title)]);
+                conn.execute(
+                    "UPDATE tracks SET local_path = ?1, status = 'imported' WHERE id = ?2",
+                    (path.to_str(), id),
+                )
+                .unwrap();
+            }
+            id
+        };
+        let (a, b, c, wanted) = (track("A", true), track("B", true), track("C", true), track("D", false));
+        let source = rows::source(&conn, "Likes");
+        rows::item(&conn, source, a, Some(0));
+        let list = own_playlists::create(&conn, "Friday")?;
+        own_playlists::add(&conn, list, &[c, wanted, a])?;
+        let names = |what: &Selection| -> Result<Vec<(String, Vec<String>)>> {
+            let e = collect(&conn, &Settings::default(), what)?;
+            let titles = |p: &ExportPlaylist| p.tracks.iter().map(|&i| e.tracks[i].title.clone()).collect();
+            Ok(e.playlists.iter().map(|p| (p.name.clone(), titles(p))).collect())
+        };
+        let friday = ("Friday".to_string(), vec!["C".to_string(), "A".to_string()]);
+        let only = Selection {
+            playlists: vec![list],
+            ..Default::default()
+        };
+        assert_eq!(names(&only)?, std::slice::from_ref(&friday));
+        assert_eq!(collect(&conn, &Settings::default(), &only)?.tracks.len(), 2);
+        let likes = ("Likes".to_string(), vec!["A".to_string()]);
+        assert_eq!(names(&Selection::default())?, [friday, likes]);
+        assert_eq!(
+            collect(&conn, &Settings::default(), &Selection::default())?
+                .tracks
+                .len(),
+            3
+        );
+        let _ = b;
+        Ok(())
     }
 }

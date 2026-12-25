@@ -11,8 +11,8 @@
 //! Everything runs off the window's thread, so slow work never freezes it. The
 //! window reads the state through `Worker::state()`.
 
-use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
@@ -26,6 +26,7 @@ use crate::analysis;
 use crate::config::Settings;
 use crate::db::{Database, now};
 use crate::library_index;
+use crate::own_playlists;
 use crate::pipeline::Pipeline;
 use crate::quality;
 use crate::slskd::SlskdClient;
@@ -59,13 +60,54 @@ pub struct WorkerState {
     pub lane_errors: BTreeMap<String, String>,
     /// How many files are analysed at once.
     pub analysis_threads: usize,
+    /// The files being analysed right now, by lane.
+    pub analysing: BTreeMap<String, PathBuf>,
+    /// When the last files were done, to tell how fast it goes.
+    analysed_at: VecDeque<Instant>,
     /// Searches in the last 24 hours, and the most allowed (`search.daily_cap`).
     pub searches_today: Option<(u32, u32)>,
     /// What our slskd shares with others, as of its last scan.
     pub shared: Option<crate::slskd::Shared>,
 }
 
+/// How many finished files the speed is worked out from.
+const PACE_OF: usize = 60;
+
 impl WorkerState {
+    /// Files analysed a minute lately; `None` until a few are done.
+    pub fn pace(&self) -> Option<f64> {
+        let (first, last) = (self.analysed_at.front()?, self.analysed_at.back()?);
+        let minutes = last.duration_since(*first).as_secs_f64() / 60.0;
+        (self.analysed_at.len() > 5 && minutes > 0.0).then(|| (self.analysed_at.len() - 1) as f64 / minutes)
+    }
+
+    fn analysed(&mut self) {
+        let now = Instant::now();
+        // after a pause it starts again: the time in between isn't the speed
+        if self
+            .analysed_at
+            .back()
+            .is_some_and(|t| t.elapsed() > Duration::from_secs(120))
+        {
+            self.analysed_at.clear();
+        }
+        self.analysed_at.push_back(now);
+        if self.analysed_at.len() > PACE_OF {
+            self.analysed_at.pop_front();
+        }
+    }
+
+    /// The state without what changes all the time while files are analysed (that is
+    /// shown apart), to tell whether anything else did.
+    pub fn at_rest(&self) -> WorkerState {
+        WorkerState {
+            last_tick: None,
+            analysing: BTreeMap::new(),
+            analysed_at: VecDeque::new(),
+            ..self.clone()
+        }
+    }
+
     /// Everything that went wrong lately, for the window; `None` if nothing.
     pub fn problems(&self) -> Option<String> {
         let all: Vec<&str> = self
@@ -125,7 +167,13 @@ impl Worker {
         state.lock().unwrap().analysis_threads = analysis_threads;
         for n in 1..=analysis_threads {
             let lane = Lane::new(format!("analysis {n}"), &db, &base, &state, &control);
-            threads.push(spawn(&lane.name.clone(), move || lane.run(analyse_one)));
+            let desk = Desk {
+                lane: lane.name.clone(),
+                state: state.clone(),
+            };
+            threads.push(spawn(&lane.name.clone(), move || {
+                lane.run(move |conn, settings, errors| analyse_one(conn, settings, &desk, errors))
+            }));
         }
         let lane = Lane::new("pictures and tags".into(), &db, &base, &state, &control);
         threads.push(spawn("pictures and tags", move || {
@@ -216,6 +264,8 @@ fn run(
     // how often in a row no source could be read (offline?)
     let mut failed_syncs = 0;
     let mut tick_s = base.worker.tick_s;
+    // the user's own playlists as they were written last
+    let mut own_lists = None;
     // the library as of slskd's last share scan (files, newest id), and when that was
     let mut shared_library: Option<(i64, i64)> = None;
     let mut last_share_scan: Option<Instant> = None;
@@ -317,6 +367,15 @@ fn run(
                     pipe.tick()?;
                 } else {
                     pipe.poll_downloads()?; // paused: no new searches or downloads, but finish the running ones
+                }
+                Ok(())
+            });
+            // changed in the app or with `unz playlist`
+            step("your playlists", &mut errors, || {
+                let own = own_playlists::all(pipe.conn_mut())?;
+                if own_lists.as_ref() != Some(&own) {
+                    own_lists = Some(own);
+                    pipe.playlists_dirty = true;
                 }
                 Ok(())
             });
@@ -423,9 +482,34 @@ impl Lane {
     }
 }
 
+/// Where a lane shows which file it's working on.
+struct Desk {
+    lane: String,
+    state: Arc<Mutex<WorkerState>>,
+}
+
+impl Desk {
+    /// Shows `path` until the answer is dropped.
+    fn show(&self, path: &Path) -> Shown<'_> {
+        let mut state = self.state.lock().unwrap();
+        state.analysing.insert(self.lane.clone(), path.to_path_buf());
+        Shown(self)
+    }
+}
+
+struct Shown<'a>(&'a Desk);
+
+impl Drop for Shown<'_> {
+    fn drop(&mut self) {
+        let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.analysing.remove(&self.0.lane);
+        state.analysed();
+    }
+}
+
 /// Lets the sound model hear an analysed file. False if there's no model (it couldn't
 /// be downloaded): the file then waits for it.
-fn hear_one(conn: &Connection, settings: &Settings, path: &std::path::Path, errors: &mut Vec<String>) -> bool {
+fn hear_one(conn: &Connection, settings: &Settings, path: &Path, errors: &mut Vec<String>) -> bool {
     let model = step("the sound model", errors, || {
         crate::sound::model::shared(settings).map(drop)
     });
@@ -443,43 +527,36 @@ fn hear_one(conn: &Connection, settings: &Settings, path: &std::path::Path, erro
     true
 }
 
-/// The analysis lane's work: the spectrum check and analysis of one library file and
-/// the sound model on it, else the sound model on one it hasn't heard. False when
-/// there's nothing to do.
-fn analyse_one(conn: &Connection, settings: &Settings, errors: &mut Vec<String>) -> bool {
-    if (settings.quality.check_downloads || settings.analysis.enabled)
-        && let Some(path) = step("analysis", errors, || analysis::next_unprocessed(conn, settings)).flatten()
-    {
+/// The analysis lane's work: one library file. First those the user asked for, then
+/// (unless paused) those that need the spectrum check and the analysis, then those only
+/// the sound model hasn't heard. False when there's nothing to do.
+fn analyse_one(conn: &Connection, settings: &Settings, desk: &Desk, errors: &mut Vec<String>) -> bool {
+    if let Some(path) = step("analysis", errors, || analysis::next_asked(conn)).flatten() {
         // another lane may have taken it a moment ago: then just look again
         let Some(_claim) = analysis::claim(&path) else {
             return true;
         };
-        let done = step("analysis", errors, || {
-            let done = analysis::process(conn, &path, settings)?;
-            if let Some(a) = &done.analysis
-                && let Err(e) = tagging::write_analysis(conn, settings, &path, a)
-            {
-                log::warn!("could not tag {}: {e:#}", path.display());
-            }
-            if let Some(report) = &done.quality {
-                if report.verdict != quality::Verdict::Ok {
-                    log::info!("{}: {}", path.display(), report.note);
-                }
-                crate::pipeline::grade_file(conn, settings, &path, report)?;
-            }
-            Ok(done.analysis.is_some())
+        let _shown = desk.show(&path);
+        // asked for, so it's done even if the analysis is off otherwise
+        let mut settings = settings.clone();
+        settings.analysis.enabled = true;
+        analyse_file(conn, &settings, &path, errors);
+        step("analysis", errors, || {
+            analysis::take_back(conn, std::slice::from_ref(&path))
         });
-        match done {
-            // at once, not after the whole library: that takes hours
-            Some(true) if settings.sound.enabled => {
-                hear_one(conn, settings, &path, errors);
-            }
-            Some(_) => {}
-            None => {
-                // don't stumble over the same file again and again
-                let _ = analysis::mark_failed(conn, &path, errors.last().map_or("failed", |e| e));
-            }
-        }
+        return true;
+    }
+    if settings.worker.analysis_paused {
+        return false;
+    }
+    if (settings.quality.check_downloads || settings.analysis.enabled)
+        && let Some(path) = step("analysis", errors, || analysis::next_unprocessed(conn, settings)).flatten()
+    {
+        let Some(_claim) = analysis::claim(&path) else {
+            return true;
+        };
+        let _shown = desk.show(&path);
+        analyse_file(conn, settings, &path, errors);
         return true;
     }
     // files analysed earlier, before the model (or this version of it) was there
@@ -489,9 +566,40 @@ fn analyse_one(conn: &Connection, settings: &Settings, errors: &mut Vec<String>)
         let Some(_claim) = analysis::claim(&path) else {
             return true;
         };
+        let _shown = desk.show(&path);
         return hear_one(conn, settings, &path, errors);
     }
     false
+}
+
+/// The spectrum check, the analysis and the sound model on one file.
+fn analyse_file(conn: &Connection, settings: &Settings, path: &Path, errors: &mut Vec<String>) {
+    let done = step("analysis", errors, || {
+        let done = analysis::process(conn, path, settings)?;
+        if let Some(a) = &done.analysis
+            && let Err(e) = tagging::write_analysis(conn, settings, path, a)
+        {
+            log::warn!("could not tag {}: {e:#}", path.display());
+        }
+        if let Some(report) = &done.quality {
+            if report.verdict != quality::Verdict::Ok {
+                log::info!("{}: {}", path.display(), report.note);
+            }
+            crate::pipeline::grade_file(conn, settings, path, report)?;
+        }
+        Ok(done.analysis.is_some())
+    });
+    match done {
+        // at once, not after the whole library: that takes hours
+        Some(true) if settings.sound.enabled => {
+            hear_one(conn, settings, path, errors);
+        }
+        Some(_) => {}
+        None => {
+            // don't stumble over the same file again and again
+            let _ = analysis::mark_failed(conn, path, errors.last().map_or("failed", |e| e));
+        }
+    }
 }
 
 /// The lookup lane's work: one track's picture and one track's online tags.
@@ -553,6 +661,7 @@ fn step<T>(name: &str, errors: &mut Vec<String>, f: impl FnOnce() -> Result<T>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config;
 
     #[test]
     fn the_worker_stops_promptly_and_reports_its_state() {
@@ -665,5 +774,54 @@ mod tests {
             );
         }
         assert!(worker.state().problems().is_none(), "{:?}", worker.state().problems());
+    }
+
+    /// Asked-for files are analysed while the analysis is paused; the others wait.
+    #[test]
+    fn a_paused_analysis_does_only_what_is_asked_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(dir.path().join("unz.db")).unwrap();
+        let conn = db.connect().unwrap();
+        let files: Vec<PathBuf> = ["one.wav", "two.wav"]
+            .iter()
+            .map(|n| crate::testutil::write(&dir.path().join("lib").join(n), &crate::testutil::minimal_wav()))
+            .map(|p| dunce::canonicalize(p).unwrap())
+            .collect();
+        let mut settings = Settings {
+            library_dir: dir.path().join("lib"),
+            db_path: dir.path().join("unz.db"),
+            ..Default::default()
+        };
+        settings.worker.sync_paused = true;
+        settings.worker.downloads_paused = true;
+        settings.worker.analysis_paused = true;
+        settings.worker.tick_s = 0.5;
+        settings.sound.enabled = false; // no model in tests
+        settings.tagging.online = false;
+        settings.analysis.threads = 1;
+        analysis::ask(&conn, &files[1..]).unwrap();
+        let worker = Worker::spawn(db, settings, None);
+        let done = || -> Vec<String> {
+            conn.prepare("SELECT path FROM file_analysis")
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        let wait = |what: &str, ok: &dyn Fn() -> bool| {
+            let started = Instant::now();
+            while !ok() {
+                assert!(started.elapsed() < Duration::from_secs(20), "{what}");
+                thread::sleep(Duration::from_millis(20));
+            }
+        };
+        wait("the file asked for", &|| analysis::asked(&conn).unwrap().is_empty());
+        wait("the scan", &|| worker.state().library_files == Some(2));
+        thread::sleep(Duration::from_millis(1200)); // two rounds: the other one waits
+        assert_eq!(done(), [files[1].to_string_lossy()]);
+        assert!(worker.state().analysing.is_empty());
+        config::save(&conn, "worker.analysis_paused", false.into()).unwrap();
+        wait("the other one, once it goes on", &|| done().len() == 2);
     }
 }

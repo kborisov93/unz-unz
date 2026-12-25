@@ -215,7 +215,7 @@ pub fn propose(path: &Path, track: (&str, &str, Option<&str>)) -> Result<Option<
 pub fn library_proposals(conn: &Connection, settings: &Settings) -> Result<Vec<Proposal>> {
     let mut stmt = conn.prepare(
         "SELECT id, artist, title, mix, local_path FROM tracks
-         WHERE local_path IS NOT NULL ORDER BY artist, title",
+         WHERE local_path IS NOT NULL AND kind != 'file' ORDER BY artist, title",
     )?;
     let rows = stmt
         .query_map([], |r| {

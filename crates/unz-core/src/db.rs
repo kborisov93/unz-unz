@@ -319,6 +319,27 @@ CREATE TABLE IF NOT EXISTS track_sound_tags (
     PRIMARY KEY (track_id, tag)
 );
 CREATE INDEX IF NOT EXISTS ix_track_sound_tags_tag ON track_sound_tags (tag);
+CREATE INDEX IF NOT EXISTS ix_tracks_local_path ON tracks (local_path);
+CREATE TABLE IF NOT EXISTS analysis_queue (
+    id INTEGER NOT NULL,
+    path VARCHAR NOT NULL,
+    PRIMARY KEY (id),
+    UNIQUE (path)
+);
+CREATE TABLE IF NOT EXISTS playlists (
+    id INTEGER NOT NULL,
+    name VARCHAR NOT NULL,
+    created_at DATETIME NOT NULL,
+    PRIMARY KEY (id)
+);
+CREATE TABLE IF NOT EXISTS playlist_tracks (
+    playlist_id INTEGER NOT NULL,
+    track_id INTEGER NOT NULL,
+    position INTEGER NOT NULL,
+    PRIMARY KEY (playlist_id, track_id),
+    FOREIGN KEY(playlist_id) REFERENCES playlists (id) ON DELETE CASCADE,
+    FOREIGN KEY(track_id) REFERENCES tracks (id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS app_settings (
     "key" VARCHAR NOT NULL,
     value TEXT NOT NULL,

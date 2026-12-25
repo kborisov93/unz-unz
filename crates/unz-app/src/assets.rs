@@ -50,7 +50,18 @@ gpui_kit::assets::icon_assets!(
         ThumbsUp,
         ThumbsDown,
         CircleCheck,
-        Image
+        Image,
+        Volume1,
+        Volume2,
+        VolumeX,
+        ListPlus,
+        ListStart,
+        GripVertical,
+        ArrowUp,
+        ArrowDown,
+        ArrowUpDown,
+        Pencil,
+        Hourglass
     ]
 );
 

@@ -4,6 +4,30 @@ What changed in each version of unz-unz. The downloads are on the
 [Releases](https://github.com/kborisov93/unz-unz/releases) page; the Windows and Mac
 downloads update themselves.
 
+## 0.1.5 (not released yet)
+
+### New
+- **See and steer the analysis.** A button at the top says how many files are analysed and pauses
+  or starts it. The Overview shows the files being analysed now, what's next, how many are done
+  and about how long the rest takes. The track list has an Analysis column.
+- **Choose what's analysed next.** Tick tracks and choose "Analyse next", or right-click one. They go
+  before all others, also while the analysis is paused, so you can pause it and only do the
+  tracks you pick. "Analyse again" does a track over.
+- **Your own playlists**, on the new Playlists page: any tracks, in any order. Tick tracks and
+  choose "Add to playlist", or right-click one; drag them into order, or sort by BPM, key or energy.
+  "Put on USB" exports a playlist, and the USB page lets you tick which ones go on the stick.
+  They're also written as .m3u8 files, in `_playlists/My playlists`.
+- **Your whole library in the track list.** "Whole library" on the Tracks page shows every music
+  file in your folders, not only the tracks from your lists: to play, to analyse and to put into
+  playlists.
+- **Volume and mute** in the player, and a play/pause button. The volume is remembered.
+
+### Changed
+- The tracks from your lists are analysed before the rest of your library. Before, the newest
+  files went first, wherever they were from.
+- `unz playlist` makes and changes playlists, `unz usb export --playlist 1` exports one, and
+  `unz pause --analysis` pauses the analysis.
+
 ## 0.1.4 (2026-12-25)
 
 ### New

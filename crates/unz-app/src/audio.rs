@@ -15,6 +15,7 @@
 
 use std::collections::VecDeque;
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Instant;
@@ -24,6 +25,8 @@ use unz_core::decode::{Decoder, Resampler};
 
 /// Always two channels out: mono is doubled, extra channels are dropped.
 const CHANNELS: usize = 2;
+/// How long a change of the volume takes: a sudden one clicks.
+const FADE_SECS: f32 = 0.02;
 
 /// What the decoder and the output share.
 #[derive(Default)]
@@ -50,10 +53,25 @@ struct Queue {
     /// Stop everything (a new track, or the player closed).
     stop: bool,
     error: Option<String>,
+    /// What samples are multiplied with right now, on its way to `Shared::gain`;
+    /// not set before the first sample.
+    gain: Option<f32>,
+}
+
+/// The gain samples are multiplied with, as the bits of an `f32`. The volume control
+/// sets it, every track's output reads it.
+#[derive(Clone)]
+struct Gain(Arc<AtomicU32>);
+
+impl Default for Gain {
+    fn default() -> Self {
+        Gain(Arc::new(AtomicU32::new(1.0f32.to_bits())))
+    }
 }
 
 #[derive(Default)]
 struct Shared {
+    gain: Gain,
     queue: Mutex<Queue>,
     /// Wakes the decoder when the output took samples, or on seek/stop.
     wake: Condvar,
@@ -74,6 +92,14 @@ impl Shared {
                 *slot = sample;
             }
             frames = n / CHANNELS;
+            let target = f32::from_bits(self.gain.0.load(Ordering::Relaxed));
+            let mut gain = q.gain.unwrap_or(target);
+            let step = 1.0 / (q.rate.max(1) as f32 * FADE_SECS).max(1.0);
+            for frame in out[..n].as_chunks_mut::<CHANNELS>().0 {
+                gain += (target - gain).clamp(-step, step);
+                frame.iter_mut().for_each(|s| *s *= gain);
+            }
+            q.gain = Some(gain);
             q.played_frames += frames as u64;
         }
         out[frames * CHANNELS..].fill(0.0);
@@ -98,15 +124,26 @@ pub struct Player {
     shared: Option<Arc<Shared>>,
     output: Option<output::Output>,
     loaded: Option<Loaded>,
+    gain: Gain,
 }
 
 impl Player {
+    /// 0 (silent) to 1 (as the file is). Also for the tracks played next.
+    pub fn set_volume(&mut self, volume: f32) {
+        // squared: half the way of the control sounds about half as loud
+        let gain = volume.clamp(0.0, 1.0).powi(2);
+        self.gain.0.store(gain.to_bits(), Ordering::Relaxed);
+    }
+
     /// Starts playing `path` from the beginning, replacing what was playing.
     pub fn play(&mut self, path: &Path, label: String, track_id: i64) -> Result<()> {
         self.stop();
         let decoder = Decoder::open(path)?;
         let duration_s = decoder.duration_s;
-        let shared = Arc::new(Shared::default());
+        let shared = Arc::new(Shared {
+            gain: self.gain.clone(),
+            ..Default::default()
+        });
         let output = output::Output::start(shared.clone(), decoder.rate)?;
         shared.queue.lock().unwrap().rate = output.rate();
         let for_thread = shared.clone();
@@ -277,7 +314,9 @@ mod output {
     impl Output {
         /// Plays at the file's own rate: the server converts if it needs to.
         pub fn start(shared: Arc<Shared>, rate: u32) -> Result<Output> {
-            if std::env::var("UNZ_AUDIO").is_ok_and(|v| v == "silent") {
+            // (tests are silent too, except the ones that are about the sound server)
+            let wish = std::env::var("UNZ_AUDIO").unwrap_or_default();
+            if wish == "silent" || (cfg!(test) && wish != "real") {
                 return Ok(Output::silent(shared, rate));
             }
             let socket = pulseaudio::socket_path_from_env().context("no sound server (PulseAudio) found")?;
@@ -522,7 +561,7 @@ mod tests {
 
     /// Plays half a second of silence through the real sound server.
     #[test]
-    #[ignore = "needs a sound server; run with --ignored"]
+    #[ignore = "needs a sound server; run with UNZ_AUDIO=real and --ignored"]
     fn plays_to_the_end_on_the_sound_server() {
         let dir = std::env::temp_dir().join(format!("unz-audio-play-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -565,6 +604,32 @@ mod tests {
     }
 
     #[test]
+    fn the_volume_fades_to_its_new_value() {
+        let mut player = Player::default();
+        player.set_volume(0.5);
+        let shared = Shared {
+            gain: player.gain.clone(),
+            ..Default::default()
+        };
+        {
+            let mut q = shared.queue.lock().unwrap();
+            q.rate = 1000; // 20 frames to fade over the whole range
+            q.samples.extend(std::iter::repeat_n(1.0f32, 200));
+        }
+        let mut out = [0.0; 40];
+        shared.fill(&mut out);
+        assert_eq!(out, [0.25; 40]); // a track starts at the volume that's set
+        player.set_volume(1.0);
+        shared.fill(&mut out);
+        assert!((out[0] - 0.3).abs() < 1e-6 && out[0] == out[1], "no jump: {}", out[0]);
+        assert_eq!(out[39], 1.0);
+        player.set_volume(0.0);
+        shared.fill(&mut out);
+        shared.fill(&mut out);
+        assert_eq!(out, [0.0; 40]);
+    }
+
+    #[test]
     fn the_queue_feeds_silence_while_paused() {
         let shared = Shared::default();
         {
@@ -590,7 +655,7 @@ mod delay_probe {
     use super::*;
 
     #[test]
-    #[ignore = "needs a sound server; plays silence"]
+    #[ignore = "needs a sound server; run with UNZ_AUDIO=real and --ignored; plays silence"]
     fn delay_on_this_machine() {
         let shared = Arc::new(Shared::default());
         {

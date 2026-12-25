@@ -1864,10 +1864,10 @@ mod tests {
         assert_eq!(crate::actions::flagged_tracks(p.conn()).unwrap(), vec![tid]);
 
         // kept off sticks until accepted; the flag stays
-        let export = crate::rekordbox::collect(p.conn(), &p.settings, &[]).unwrap();
+        let export = crate::rekordbox::collect(p.conn(), &p.settings, &Default::default()).unwrap();
         assert_eq!(export.held_back, 1);
         crate::actions::accept_quality(p.conn(), tid, true).unwrap();
-        let export = crate::rekordbox::collect(p.conn(), &p.settings, &[]).unwrap();
+        let export = crate::rekordbox::collect(p.conn(), &p.settings, &Default::default()).unwrap();
         assert_eq!(export.held_back, 0);
         assert!(quality_of(&p, tid).flagged());
     }

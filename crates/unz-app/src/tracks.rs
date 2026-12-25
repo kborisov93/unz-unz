@@ -4,11 +4,12 @@
 //! with the picture and a small waveform (with the beat grid and cues).
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::table::{Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableState};
@@ -21,8 +22,9 @@ use unz_core::normalize::fold;
 use unz_core::store::{self, TrackRow};
 
 use crate::cover::{CoverState, cover};
-use crate::data::{AppData, ago, quality_chip, status_chip};
+use crate::data::{AppData, FileState, ago, quality_chip, status_chip};
 use crate::player::{OpenTrack, PlayState, PlayerBar};
+use crate::playlists_page::add_menu;
 use crate::waveform_view::{WaveData, WaveView};
 
 /// How the list looks.
@@ -60,11 +62,18 @@ pub enum Filter {
     Status(TrackStatus),
     /// Sounds bad, or looking for a better version.
     LowQuality,
+    /// Every music file there is, also those that aren't from a list.
+    Library,
 }
 
 impl Filter {
     fn matches(self, row: &TrackRow) -> bool {
+        // files that are only tracks because they're in a playlist or were opened
+        if row.track.kind == store::FILE_KIND {
+            return self == Filter::Library;
+        }
         match self {
+            Filter::Library => row.track.local_path.is_some(),
             Filter::All => true,
             Filter::Status(s) => row.track.status == s,
             Filter::LowQuality => row.track.quality_grade.as_deref() == Some("audible") || row.track.upgrading(),
@@ -75,6 +84,7 @@ impl Filter {
 /// The filter buttons above the table, in this order.
 const FILTERS: &[(Filter, &str)] = &[
     (Filter::All, "All"),
+    (Filter::Library, "Whole library"),
     (Filter::Status(TrackStatus::NeedsReview), "Needs review"),
     (Filter::Status(TrackStatus::NotFound), "Not found"),
     (Filter::Status(TrackStatus::Imported), "Imported"),
@@ -96,6 +106,8 @@ pub struct TracksView {
     /// not analyzed). Read in the background once the Waveforms view is on.
     thumbs: HashMap<i64, (String, Option<WaveData>)>,
     reading_thumbs: bool,
+    /// This page is the one shown (reading the whole library waits for that).
+    shown: bool,
     // Subscriptions end when dropped, so the view keeps them for its lifetime.
     _subscriptions: Vec<Subscription>,
 }
@@ -122,6 +134,11 @@ impl TracksView {
                 if matches!(event, InputEvent::Change) {
                     this.apply(cx);
                 }
+            }),
+            // which file is being analysed now
+            cx.observe(&data.read(cx).activity(), |this, _, cx| {
+                this.table.update(cx, |_, cx| cx.notify());
+                cx.notify();
             }),
             // new data from the database: hand it to the table
             cx.observe(&data, |this, _, cx| this.apply(cx)),
@@ -155,6 +172,7 @@ impl TracksView {
             view,
             thumbs: HashMap::new(),
             reading_thumbs: false,
+            shown: false,
             _subscriptions: subscriptions,
         };
         view.apply(cx);
@@ -169,7 +187,84 @@ impl TracksView {
 
     pub fn set_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
         self.filter = filter;
+        self.want_library(cx);
         self.apply(cx);
+    }
+
+    /// The page is opened or left.
+    pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        self.shown = shown;
+        self.want_library(cx);
+    }
+
+    /// The whole library is read only while it's looked at.
+    fn want_library(&self, cx: &mut Context<Self>) {
+        let want = self.shown && self.filter == Filter::Library;
+        self.data.update(cx, |d, cx| d.show_library(want, cx));
+    }
+
+    /// The bar under the filters while tracks are ticked.
+    fn render_picked(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let picked = self.table.read(cx).delegate().picked.clone();
+        if picked.is_empty() {
+            return None;
+        }
+        let ids = picked.ids.clone();
+        let table = self.table.downgrade();
+        let clear = move |cx: &mut App| {
+            table
+                .update(cx, |t, cx| {
+                    t.delegate_mut().picked = Picked::default();
+                    cx.notify();
+                })
+                .ok();
+        };
+        let (data, clear_added, clear_asked, for_menu) = (self.data.clone(), clear.clone(), clear.clone(), ids.clone());
+        Some(
+            h_flex()
+                .gap_2()
+                .px_3()
+                .py_1p5()
+                .rounded(cx.theme().radius)
+                .bg(cx.theme().accent.opacity(0.6))
+                .child(div().text_sm().child(match ids.len() {
+                    1 => "1 track ticked".to_string(),
+                    n => format!("{n} tracks ticked"),
+                }))
+                .child(
+                    Button::new("picked-add")
+                        .icon(IconName::ListPlus)
+                        .label("Add to playlist")
+                        .small()
+                        .primary()
+                        .dropdown_menu(move |menu, _, cx| {
+                            add_menu(menu, &data, for_menu.clone(), clear_added.clone(), cx)
+                        }),
+                )
+                .child(
+                    Button::new("picked-analyse")
+                        .icon(IconName::ListStart)
+                        .label("Analyse next")
+                        .small()
+                        .tooltip("Before all others, in this order; also while the analysis is paused")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.data.update(cx, |d, cx| d.analyse_next(&ids, cx));
+                            clear_asked(cx);
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("picked-clear")
+                        .icon(IconName::X)
+                        .label("Untick all")
+                        .small()
+                        .ghost()
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            clear(cx);
+                            cx.notify();
+                        })),
+                ),
+        )
     }
 
     /// Shows or hides a column; remembered.
@@ -216,10 +311,7 @@ impl TracksView {
         }
         // (track, path, what was read: the path and when it was analysed)
         let wanted: Vec<(i64, String, String)> = self
-            .data
-            .read(cx)
-            .snapshot()
-            .tracks
+            .rows(cx)
             .iter()
             .filter_map(|r| {
                 let path = r.track.local_path.clone()?;
@@ -274,9 +366,18 @@ impl TracksView {
         .detach();
     }
 
+    /// The rows the filter picks from (a clone of the Arc, not of the list).
+    fn rows(&self, cx: &App) -> Arc<Vec<TrackRow>> {
+        let snapshot = self.data.read(cx).snapshot();
+        match self.filter {
+            Filter::Library => snapshot.files.clone(),
+            _ => snapshot.tracks.clone(),
+        }
+    }
+
     fn apply(&mut self, cx: &mut Context<Self>) {
         self.read_thumbs(cx);
-        let rows = self.data.read(cx).snapshot().tracks.clone(); // clones the Arc, not the list
+        let rows = self.rows(cx);
         let query = fold(&self.search.read(cx).value());
         let filter = self.filter;
         let tag = self.tag.clone();
@@ -294,10 +395,10 @@ impl Render for TracksView {
         let shown = self.table.read(cx).delegate().visible.len();
         let searching = !self.search.read(cx).value().is_empty();
         let snapshot = self.data.read(cx).snapshot();
-        let low = snapshot.tracks.iter().filter(|r| Filter::LowQuality.matches(r)).count();
+        let low = snapshot.wanted().filter(|r| Filter::LowQuality.matches(r)).count();
+        let reading = self.filter == Filter::Library && snapshot.files.is_empty() && snapshot.library.0 > 0;
         let flagged: Vec<i64> = snapshot
-            .tracks
-            .iter()
+            .wanted()
             .filter(|r| r.track.flagged())
             .map(|r| r.track.id)
             .collect();
@@ -307,7 +408,8 @@ impl Render for TracksView {
             .map(|&(filter, label)| {
                 let count = match filter {
                     Filter::Status(s) => self.data.read(cx).snapshot().count(s),
-                    Filter::All => self.data.read(cx).snapshot().tracks.len() as i64,
+                    Filter::All => self.data.read(cx).snapshot().wanted().count() as i64,
+                    Filter::Library => self.data.read(cx).snapshot().library.0,
                     Filter::LowQuality => low as i64,
                 };
                 let button = Button::new(SharedString::from(format!("filter-{label}")))
@@ -339,7 +441,7 @@ impl Render for TracksView {
         });
         // the tag filter: every tag on some track, with how many
         let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-        for row in snapshot.tracks.iter() {
+        for row in self.rows(cx).iter() {
             for tag in &row.tags {
                 *counts.entry(tag.clone()).or_default() += 1;
             }
@@ -441,6 +543,15 @@ impl Render for TracksView {
                         )
                     }),
             )
+            .children(self.render_picked(cx))
+            .when(reading, |el| {
+                el.child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Reading the library…"),
+                )
+            })
             .child(
                 DataTable::new(&self.table)
                     .stripe(true)
@@ -448,6 +559,31 @@ impl Render for TracksView {
                         t.with_size(Size::Size(px(56.))).header_row_height(px(32.))
                     }),
             )
+    }
+}
+
+/// The rows that are ticked, in the order they were.
+#[derive(Clone, Default)]
+struct Picked {
+    ids: Vec<i64>,
+    set: HashSet<i64>,
+    /// The one ticked last: Shift takes everything from there.
+    last: Option<i64>,
+}
+
+impl Picked {
+    fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
+
+    fn set(&mut self, id: i64, on: bool) {
+        if on {
+            if self.set.insert(id) {
+                self.ids.push(id);
+            }
+        } else if self.set.remove(&id) {
+            self.ids.retain(|i| *i != id);
+        }
     }
 }
 
@@ -472,9 +608,34 @@ pub struct TracksTable {
     hidden: Vec<String>,
     /// Small waveforms for the Waveforms view, by track.
     thumbs: Arc<HashMap<i64, WaveData>>,
+    picked: Picked,
 }
 
 impl TracksTable {
+    /// Ticks a row or takes the tick off; with `range`, all rows from the last one too.
+    fn pick(&mut self, id: i64, on: bool, range: bool) {
+        let at = |id: i64| self.visible.iter().position(|&i| self.rows[i].track.id == id);
+        let span = match (range, self.picked.last.and_then(at), at(id)) {
+            (true, Some(a), Some(b)) => a.min(b)..=a.max(b),
+            (_, _, Some(b)) => b..=b,
+            _ => return,
+        };
+        let ids: Vec<i64> = self.visible[span].iter().map(|&i| self.rows[i].track.id).collect();
+        for i in ids {
+            self.picked.set(i, on);
+        }
+        self.picked.last = Some(id);
+    }
+
+    /// Ticks every row shown, or none.
+    fn pick_all(&mut self, on: bool) {
+        self.picked = Picked::default();
+        if on {
+            self.picked.ids = self.visible.iter().map(|&i| self.rows[i].track.id).collect();
+            self.picked.set = self.picked.ids.iter().copied().collect();
+        }
+    }
+
     /// The track shown in this row.
     fn track_id(&self, row: usize) -> Option<i64> {
         self.visible
@@ -498,6 +659,7 @@ impl TracksTable {
             saved_widths: BTreeMap::new(),
             hidden: Vec::new(),
             thumbs: Arc::default(),
+            picked: Picked::default(),
         }
     }
 
@@ -574,6 +736,14 @@ impl TracksTable {
         self.visible = visible;
     }
 
+    /// The bar above the table shows how many are ticked.
+    fn redraw_view(&self, cx: &mut App) {
+        let view = self.table.clone();
+        cx.defer(move |cx| {
+            view.update(cx, |_, cx| cx.notify()).ok();
+        });
+    }
+
     fn row(&self, row_ix: usize) -> &TrackRow {
         &self.rows[self.visible[row_ix]]
     }
@@ -593,12 +763,13 @@ pub fn tag_chip(tag: &str, cx: &App) -> Div {
 
 /// The table's columns in a view, at their first widths.
 /// Columns that can be switched off, with their names in the Columns menu.
-const OPTIONAL: [(&str, &str); 10] = [
+const OPTIONAL: [(&str, &str); 11] = [
     ("bpm", "BPM"),
     ("key", "Key"),
     ("energy", "Energy"),
     ("style", "Style"),
     ("tags", "Tags"),
+    ("analysis", "Analysis"),
     ("status", "Status"),
     ("quality", "File"),
     ("sources", "From"),
@@ -616,11 +787,12 @@ fn shown_columns(view: ListView, hidden: &[String]) -> Vec<Column> {
 fn columns(view: ListView) -> Vec<Column> {
     let waveforms = view == ListView::Waveforms;
     // the Waveforms view's cover plays the track, so it needs no play button
-    let mut columns = vec![if waveforms {
+    let mut columns = vec![Column::new("pick", "").width(36.).resizable(false)];
+    columns.push(if waveforms {
         Column::new("art", "").width(56.)
     } else {
         Column::new("play", "").width(40.)
-    }];
+    });
     columns.extend([
         Column::new("artist", "Artist").width(180.).sortable(),
         Column::new("title", "Title").width(260.).sortable(),
@@ -634,6 +806,7 @@ fn columns(view: ListView) -> Vec<Column> {
         Column::new("energy", "Energy").width(64.).sortable(),
         Column::new("style", "Style").width(130.).sortable(),
         Column::new("tags", "Tags").width(170.),
+        Column::new("analysis", "Analysis").width(96.),
         Column::new("status", "Status").width(110.).sortable(),
         Column::new("quality", "File").width(200.).sortable(),
         Column::new("sources", "From").width(130.),
@@ -644,7 +817,7 @@ fn columns(view: ListView) -> Vec<Column> {
 }
 
 /// Orders two tracks by one column. Case-insensitive for text.
-fn compare(ra: &TrackRow, rb: &TrackRow, key: &str) -> Ordering {
+pub fn compare(ra: &TrackRow, rb: &TrackRow, key: &str) -> Ordering {
     // keys by Camelot number, then A before B: neighbours on the wheel sort together
     let camelot = |r: &TrackRow| {
         r.file
@@ -684,6 +857,30 @@ impl TableDelegate for TracksTable {
         self.columns[col_ix].clone()
     }
 
+    /// The tick box in the header takes all rows shown.
+    fn render_th(&mut self, col_ix: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
+        let column = &self.columns[col_ix];
+        if column.key.as_ref() != "pick" {
+            return div().w_full().child(column.name.clone()).into_any_element();
+        }
+        let shown = self.visible.len();
+        let ticked = self
+            .visible
+            .iter()
+            .filter(|&&i| self.picked.set.contains(&self.rows[i].track.id))
+            .count();
+        Checkbox::new("pick-all")
+            .accessibility_label("Tick every track shown")
+            .checked(shown > 0 && ticked == shown)
+            .indeterminate(ticked > 0 && ticked < shown)
+            .on_change(cx.listener(|table, on: &bool, _, cx| {
+                table.delegate_mut().pick_all(*on);
+                table.delegate().redraw_view(cx);
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
     fn perform_sort(&mut self, col_ix: usize, sort: ColumnSort, _: &mut Window, _: &mut Context<TableState<Self>>) {
         self.sort = match sort {
             ColumnSort::Default => None, // back to newest first
@@ -704,6 +901,40 @@ impl TableDelegate for TracksTable {
         let id = t.id;
         let muted = cx.theme().muted_foreground;
         let cell = match self.columns[col_ix].key.as_ref() {
+            // a click beside the box shouldn't open the track either
+            "pick" => div()
+                .id(("pick-cell", row_ix))
+                .size_full()
+                .flex()
+                .items_center()
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(
+                    Checkbox::new(SharedString::from(format!("pick-{id}")))
+                        .accessibility_label("Tick this track")
+                        .checked(self.picked.set.contains(&id))
+                        .on_change(cx.listener(move |table, on: &bool, window, cx| {
+                            let range = window.modifiers().shift;
+                            table.delegate_mut().pick(id, *on, range);
+                            table.delegate().redraw_view(cx);
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+            "analysis" => {
+                let data = self.data.read(cx);
+                let state = data.activity().read(cx).state_of(row, data.settings());
+                let theme = cx.theme();
+                let (text, color) = match state {
+                    FileState::None => (String::new(), muted),
+                    FileState::Analysing => ("analysing…".into(), theme.blue),
+                    FileState::Next(1) => ("next".into(), theme.yellow),
+                    FileState::Next(n) => (format!("next, no. {n}"), theme.yellow),
+                    FileState::Waiting => ("waiting".into(), muted.opacity(0.7)),
+                    FileState::Done => ("done".into(), theme.green),
+                    FileState::Failed(_) => ("can't read it".into(), theme.red),
+                };
+                div().text_xs().text_color(color).child(text).into_any_element()
+            }
             "art" => {
                 let picture = self.data.read(cx).snapshot().picture(t);
                 let state = self.player.read(cx).state_of(id);
@@ -835,8 +1066,8 @@ impl TableDelegate for TracksTable {
         &mut self,
         row_ix: usize,
         menu: PopupMenu,
-        _: &mut Window,
-        _: &mut Context<TableState<Self>>,
+        window: &mut Window,
+        cx: &mut Context<TableState<Self>>,
     ) -> PopupMenu {
         let Some(row) = self.visible.get(row_ix).and_then(|&i| self.rows.get(i)) else {
             return menu;
@@ -844,7 +1075,8 @@ impl TableDelegate for TracksTable {
         let t = &row.track;
         let id = t.id;
         let (data, data2) = (self.data.clone(), self.data.clone());
-        let again = !matches!(t.status, TrackStatus::Searching | TrackStatus::Downloading);
+        let own_file = t.kind == store::FILE_KIND;
+        let again = !own_file && !matches!(t.status, TrackStatus::Searching | TrackStatus::Downloading);
         let ignore = !matches!(
             t.status,
             TrackStatus::Ignored | TrackStatus::Imported | TrackStatus::InLibrary
@@ -861,6 +1093,42 @@ impl TableDelegate for TracksTable {
                 })
         });
         let table = self.table.clone();
+        // on a ticked row, these two are for all that are ticked
+        let ids = match self.picked.set.contains(&id) {
+            true => self.picked.ids.clone(),
+            false => vec![id],
+        };
+        let many = if ids.len() > 1 {
+            format!(" ({} tracks)", ids.len())
+        } else {
+            String::new()
+        };
+        let state = {
+            let data = self.data.read(cx);
+            data.activity().read(cx).state_of(row, data.settings())
+        };
+        let analyse = (state != FileState::None || ids.len() > 1).then(|| {
+            let (data, ids) = (self.data.clone(), ids.clone());
+            let later = matches!(state, FileState::Next(_));
+            let text = match state {
+                FileState::Next(_) => "Don't analyse next",
+                FileState::Done | FileState::Failed(_) => "Analyse again",
+                _ => "Analyse next",
+            };
+            PopupMenuItem::new(format!("{text}{many}"))
+                .icon(if later { IconName::X } else { IconName::ListStart })
+                .on_click(move |_, _, cx| {
+                    data.update(cx, |d, cx| match later {
+                        true => d.analyse_later(&ids, cx),
+                        false => d.analyse_next(&ids, cx),
+                    });
+                })
+        });
+        let lists = {
+            let data = self.data.clone();
+            PopupMenu::build(window, cx, move |menu, _, cx| add_menu(menu, &data, ids, |_| {}, cx))
+        };
+        let lists = PopupMenuItem::submenu(format!("Add to playlist{many}"), lists).icon(IconName::ListPlus);
         menu.when_some(play, |m, item| m.item(item))
             .item(
                 PopupMenuItem::new("Open")
@@ -871,6 +1139,8 @@ impl TableDelegate for TracksTable {
                         }
                     }),
             )
+            .item(lists)
+            .when_some(analyse, |m, item| m.item(item))
             .when(again, |m| {
                 m.item(
                     PopupMenuItem::new("Search again")

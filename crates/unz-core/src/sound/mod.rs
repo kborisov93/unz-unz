@@ -77,7 +77,7 @@ pub fn next_unheard(conn: &Connection) -> Result<Option<PathBuf>> {
     let mut stmt = conn.prepare(
         "SELECT path FROM file_analysis
          WHERE error IS NULL AND version > 0 AND (sound_version IS NULL OR sound_version < ?1)
-         ORDER BY analyzed_at DESC",
+         ORDER BY EXISTS (SELECT 1 FROM tracks t WHERE t.local_path = file_analysis.path) DESC, analyzed_at DESC",
     )?;
     let paths = stmt.query_map(rusqlite::params![VERSION], |r| r.get::<_, String>(0))?;
     crate::analysis::first_unclaimed(paths)

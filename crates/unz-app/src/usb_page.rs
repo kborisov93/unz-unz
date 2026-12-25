@@ -36,8 +36,12 @@ pub struct UsbPage {
     data: Entity<AppData>,
     target: Entity<InputState>,
     drives: Vec<usb::Drive>,
-    /// Sources to export; empty = everything downloaded.
+    /// Everything downloaded and every playlist; else only those ticked.
+    everything: bool,
     sources: Vec<i64>,
+    playlists: Vec<i64>,
+    /// Tick only this playlist, once the settings are read (see `only`).
+    wanted: Option<i64>,
     device_library: bool,
     one_library: bool,
     /// Settings read into the fields once the data has loaded.
@@ -56,7 +60,10 @@ impl UsbPage {
             data,
             target,
             drives: usb::drives(),
+            everything: true,
             sources: Vec::new(),
+            playlists: Vec::new(),
+            wanted: None,
             device_library: true,
             one_library: true,
             filled: false,
@@ -73,12 +80,48 @@ impl UsbPage {
             return;
         }
         let settings = data.settings().usb.clone();
+        self.everything = settings.sources.is_empty() && settings.playlists.is_empty();
         self.sources = settings.sources;
+        self.playlists = settings.playlists;
         self.device_library = settings.device_library;
         self.one_library = settings.one_library;
         let target = settings.target.map(|t| t.display().to_string()).unwrap_or_default();
         self.target.update(cx, |s, cx| s.set_value(target, window, cx));
         self.filled = true;
+    }
+
+    /// Ticks this playlist and nothing else.
+    pub fn only(&mut self, playlist: i64, cx: &mut Context<Self>) {
+        self.wanted = Some(playlist);
+        self.outcome = None;
+        cx.notify();
+    }
+
+    /// What is ticked, without lists deleted since; `None`: nothing.
+    fn selection(&self, cx: &App) -> Option<rekordbox::Selection> {
+        if self.everything {
+            return Some(rekordbox::Selection::default());
+        }
+        let snapshot = self.data.read(cx).snapshot();
+        let mut what = rekordbox::Selection {
+            sources: self.sources.clone(),
+            playlists: self.playlists.clone(),
+        };
+        what.sources
+            .retain(|id| snapshot.sources.iter().any(|s| s.source.id == *id));
+        what.playlists
+            .retain(|id| snapshot.playlists.iter().any(|p| p.id == *id));
+        (!what.is_everything()).then_some(what)
+    }
+
+    /// From "everything" to "everything but": each list ticked by itself.
+    fn tick_each(&mut self, cx: &App) {
+        if self.everything {
+            let snapshot = self.data.read(cx).snapshot();
+            self.sources = snapshot.sources.iter().map(|s| s.source.id).collect();
+            self.playlists = snapshot.playlists.iter().map(|p| p.id).collect();
+            self.everything = false;
+        }
     }
 
     fn target_path(&self, cx: &App) -> Option<PathBuf> {
@@ -88,12 +131,14 @@ impl UsbPage {
 
     /// Keeps the choices for next time.
     fn remember(&mut self, cx: &mut Context<Self>) {
-        let (target, sources) = (self.target_path(cx), self.sources.clone());
+        let target = self.target_path(cx);
+        let what = self.selection(cx).unwrap_or_default();
         let (old, new) = (self.device_library, self.one_library);
         self.data.update(cx, |d, cx| {
             d.change(cx, move |conn| {
                 config::save(conn, "usb.target", serde_json::json!(target))?;
-                config::save(conn, "usb.sources", serde_json::json!(sources))?;
+                config::save(conn, "usb.sources", serde_json::json!(what.sources))?;
+                config::save(conn, "usb.playlists", serde_json::json!(what.playlists))?;
                 config::save(conn, "usb.device_library", old.into())?;
                 config::save(conn, "usb.one_library", new.into())?;
                 Ok(())
@@ -154,10 +199,14 @@ impl UsbPage {
             cx.notify();
             return;
         }
+        let Some(what) = self.selection(cx) else {
+            self.outcome = Some(Outcome::Failed("Tick at least one playlist, or everything.".into()));
+            cx.notify();
+            return;
+        };
         self.remember(cx);
         let data = self.data.read(cx);
         let (db, settings) = (data.db().clone(), data.settings().clone());
-        let sources = self.sources.clone();
         let options = usb::UsbOptions {
             device_library: self.device_library,
             one_library: self.one_library,
@@ -167,7 +216,7 @@ impl UsbPage {
             progress(0.0, "Reading the library");
             let result = db
                 .connect()
-                .and_then(|conn| rekordbox::collect(&conn, &settings, &sources))
+                .and_then(|conn| rekordbox::collect(&conn, &settings, &what))
                 .and_then(|export| usb::export(&root, &export, &options, progress));
             match result {
                 Ok(report) => {
@@ -202,10 +251,14 @@ impl UsbPage {
     }
 
     fn write_xml(&mut self, cx: &mut Context<Self>) {
-        let sources = self.sources.clone();
+        let Some(what) = self.selection(cx) else {
+            self.outcome = Some(Outcome::Failed("Tick at least one playlist, or everything.".into()));
+            cx.notify();
+            return;
+        };
         self.data.update(cx, |d, cx| {
             d.run(cx, move |db, settings| {
-                let export = rekordbox::collect(&db.connect()?, settings, &sources)?;
+                let export = rekordbox::collect(&db.connect()?, settings, &what)?;
                 // not in the library folder: that one is shared on Soulseek
                 let path = settings.data_dir().join("rekordbox.xml");
                 rekordbox::xml::write(&export, &path)?;
@@ -300,6 +353,11 @@ impl Render for UsbPage {
         if !self.filled {
             self.fill(window, cx);
         }
+        if self.filled
+            && let Some(id) = self.wanted.take()
+        {
+            (self.everything, self.sources, self.playlists) = (false, Vec::new(), vec![id]);
+        }
         let theme = cx.theme().clone();
         let snapshot = self.data.read(cx).snapshot().clone();
         let busy = self.running.is_some();
@@ -362,27 +420,55 @@ impl Render for UsbPage {
             );
 
         // ---- what
-        let everything = self.sources.is_empty();
+        let everything = self.everything;
+        let heading = |text: &'static str| div().pt_1().text_sm().text_color(theme.muted_foreground).child(text);
         let mut what = panel("What goes on it", cx)
             .child(hint(
-                "Each source becomes a playlist on the stick. Tracks you already had (not downloaded) go too \
-                 when you choose everything.",
+                "Each list becomes a playlist on the stick. \"Everything\" is every downloaded track and every \
+                 list. Music that isn't ticked any more is removed from the stick.",
                 cx,
             ))
             .child(
                 Checkbox::new("usb-everything")
-                    .label("Everything in the library")
+                    .label("Everything")
                     .checked(everything)
                     .on_click(cx.listener(|this, value: &bool, _, cx| {
-                        if *value {
+                        this.everything = *value;
+                        if !*value {
+                            // now tick what you want
                             this.sources.clear();
-                        } else {
-                            let first = this.data.read(cx).snapshot().sources.first().map(|s| s.source.id);
-                            this.sources = first.into_iter().collect();
+                            this.playlists.clear();
                         }
                         cx.notify();
                     })),
             );
+        if !snapshot.playlists.is_empty() {
+            what = what.child(heading("Your playlists"));
+        }
+        for p in snapshot.playlists.iter() {
+            let id = p.id;
+            let with_file = p
+                .tracks
+                .iter()
+                .filter(|t| snapshot.row(**t).is_some_and(|r| r.track.local_path.is_some()))
+                .count();
+            what = what.child(
+                Checkbox::new(SharedString::from(format!("usb-playlist-{id}")))
+                    .label(format!("{} ({with_file} tracks)", p.name))
+                    .checked(everything || self.playlists.contains(&id))
+                    .on_click(cx.listener(move |this, value: &bool, _, cx| {
+                        this.tick_each(cx);
+                        this.playlists.retain(|p| *p != id);
+                        if *value {
+                            this.playlists.push(id);
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+        if !snapshot.sources.is_empty() {
+            what = what.child(heading("Lists you follow"));
+        }
         for row in &snapshot.sources {
             let id = row.source.id;
             let name = row.source.name.clone().unwrap_or_else(|| row.source.url.clone());
@@ -391,21 +477,10 @@ impl Render for UsbPage {
                     .label(format!("{name} ({} tracks)", row.have))
                     .checked(everything || self.sources.contains(&id))
                     .on_click(cx.listener(move |this, value: &bool, _, cx| {
-                        if this.sources.is_empty() {
-                            // from "everything" to "everything but this one"
-                            this.sources = this
-                                .data
-                                .read(cx)
-                                .snapshot()
-                                .sources
-                                .iter()
-                                .map(|s| s.source.id)
-                                .collect();
-                        }
+                        this.tick_each(cx);
+                        this.sources.retain(|s| *s != id);
                         if *value {
                             this.sources.push(id);
-                        } else {
-                            this.sources.retain(|s| *s != id);
                         }
                         cx.notify();
                     })),

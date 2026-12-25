@@ -7,6 +7,7 @@ use std::sync::Arc;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -16,10 +17,11 @@ use unz_core::analysis::{self, key::Key};
 use unz_core::models::{Track, TrackStatus};
 use unz_core::quality;
 use unz_core::sound::{self, Sound, tags::TrackTag};
+use unz_core::store;
 use unz_core::tagging::{self, Field, TagState, clean, online};
 
 use crate::cover::{CoverState, cover};
-use crate::data::{AppData, ago, duration, local_time, quality_chip, size, status_chip};
+use crate::data::{AppData, FileState, ago, duration, local_time, quality_chip, size, status_chip};
 use crate::player::{OpenTrack, PlayState, PlayerBar};
 use crate::waveform_view::{WaveData, WaveView};
 
@@ -86,6 +88,8 @@ impl TrackPage {
             // read the track again only when its row changed, not on every refresh
             // its covers show whether they play
             cx.subscribe(&player, |_, _, _: &PlayState, cx| cx.notify()),
+            // whether its file is being analysed
+            cx.observe(&data.read(cx).activity(), |_, _, cx| cx.notify()),
             cx.observe(&data, |this, _, cx| {
                 let row = this.track_id.and_then(|id| {
                     let snapshot = this.data.read(cx).snapshot();
@@ -848,9 +852,27 @@ impl Render for TrackPage {
         if t.duration_s.is_some() {
             facts.push(duration(t.duration_s));
         }
-        if t.kind != "track" {
+        let own_file = t.kind == store::FILE_KIND;
+        if own_file {
+            facts.push("a file of your library, not from a list".into());
+        } else if t.kind != "track" {
             facts.push(t.kind.clone());
         }
+        let state = {
+            let data = self.data.read(cx);
+            let row = data.snapshot().row(id);
+            row.map_or(FileState::None, |r| {
+                data.activity().read(cx).state_of(r, data.settings())
+            })
+        };
+        match &state {
+            FileState::Analysing => facts.push("being analysed now".into()),
+            FileState::Next(n) => facts.push(format!("no. {n} to be analysed next")),
+            FileState::Waiting => facts.push("waiting for the analysis".into()),
+            FileState::Failed(e) => facts.push(format!("can't be analysed: {e}")),
+            FileState::Done | FileState::None => {}
+        }
+        let lists = self.data.clone();
         if let Some(e) = &t.error {
             facts.push(e.clone());
         }
@@ -882,6 +904,36 @@ impl Render for TrackPage {
                         })),
                 )
             })
+            .child(
+                Button::new("to-playlist")
+                    .icon(IconName::ListPlus)
+                    .label("Add to playlist")
+                    .small()
+                    .ghost()
+                    .dropdown_menu(move |menu, _, cx| {
+                        crate::playlists_page::add_menu(menu, &lists, vec![id], |_| {}, cx)
+                    }),
+            )
+            .when(!matches!(state, FileState::None | FileState::Analysing), |row| {
+                let asked = matches!(state, FileState::Next(_));
+                row.child(
+                    Button::new("analyse")
+                        .icon(IconName::ListStart)
+                        .label(match state {
+                            FileState::Next(_) => "Don't analyse next",
+                            FileState::Waiting => "Analyse next",
+                            _ => "Analyse again",
+                        })
+                        .small()
+                        .ghost()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.data.update(cx, |d, cx| match asked {
+                                true => d.analyse_later(&[id], cx),
+                                false => d.analyse_next(&[id], cx),
+                            });
+                        })),
+                )
+            })
             .when(t.status == TrackStatus::InLibrary, |row| {
                 row.child(
                     Button::new("anyway")
@@ -896,18 +948,20 @@ impl Render for TrackPage {
                         })),
                 )
             })
-            .child(
-                Button::new("again")
-                    .icon(IconName::RefreshCw)
-                    .label("Search again")
-                    .small()
-                    .ghost()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.data
-                            .update(cx, |d, cx| d.change(cx, move |c| actions::search_again(c, id, None)));
-                    })),
-            )
-            .when(t.status != TrackStatus::Ignored, |row| {
+            .when(!own_file, |row| {
+                row.child(
+                    Button::new("again")
+                        .icon(IconName::RefreshCw)
+                        .label("Search again")
+                        .small()
+                        .ghost()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.data
+                                .update(cx, |d, cx| d.change(cx, move |c| actions::search_again(c, id, None)));
+                        })),
+                )
+            })
+            .when(!own_file && t.status != TrackStatus::Ignored, |row| {
                 row.child(
                     Button::new("ignore")
                         .icon(IconName::Ban)

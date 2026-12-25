@@ -12,9 +12,10 @@ use unz_core::db::Database;
 use unz_core::models::TrackStatus;
 use unz_core::slskd_manager::Status as SlskdStatus;
 
-use crate::data::{AppData, WorkState};
-use crate::overview::{OpenSettings, OverviewPage};
+use crate::data::{AppData, Pause, WorkState};
+use crate::overview::{OpenSettings, OverviewPage, grouped};
 use crate::player::{OpenTrack, PlayerBar};
+use crate::playlists_page::{PickTracks, PlaylistsPage, PutOnUsb};
 use crate::settings_page::SettingsPage;
 use crate::sources::SourcesPage;
 use crate::track_page::{Expand, GoBack, TrackPage};
@@ -27,6 +28,7 @@ enum Page {
     Overview,
     Tracks,
     Review,
+    Playlists,
     Sources,
     Usb,
     Settings,
@@ -39,6 +41,7 @@ impl Page {
             Page::Overview => "Overview",
             Page::Tracks => "Tracks",
             Page::Review => "Review",
+            Page::Playlists => "Playlists",
             Page::Sources => "Sources",
             Page::Usb => "USB",
             Page::Settings => "Settings",
@@ -52,6 +55,8 @@ pub struct Workspace {
     scrollers: Scrollers,
     settings: Entity<SettingsPage>,
     tracks: Entity<TracksView>,
+    playlists: Entity<PlaylistsPage>,
+    usb: Entity<UsbPage>,
     track: Entity<TrackPage>,
     player: Entity<PlayerBar>,
     updater: Entity<Updater>,
@@ -104,6 +109,7 @@ impl Workspace {
         let overview = cx.new(|cx| OverviewPage::new(data.clone(), cx));
         let player = cx.new(|cx| PlayerBar::new(data.clone(), window, cx));
         let tracks = cx.new(|cx| TracksView::new(data.clone(), player.clone(), window, cx));
+        let playlists = cx.new(|cx| PlaylistsPage::new(data.clone(), player.clone(), window, cx));
         let sources = cx.new(|cx| SourcesPage::new(data.clone(), window, cx));
         let usb = cx.new(|cx| UsbPage::new(data.clone(), window, cx));
         let settings = cx.new(|cx| SettingsPage::new(data.clone(), window, cx));
@@ -113,6 +119,16 @@ impl Workspace {
             // redraw the header when new data arrives
             cx.observe(&data, |_, _, cx| cx.notify()),
             cx.observe(&player, |_, _, cx| cx.notify()),
+            cx.observe(&data.read(cx).activity(), |_, _, cx| cx.notify()),
+            cx.subscribe(&playlists, |this, _, e: &OpenTrack, cx| this.open_track(e.0, cx)),
+            cx.subscribe(&playlists, |this, _, e: &PutOnUsb, cx| {
+                this.usb.update(cx, |usb, cx| usb.only(e.0, cx));
+                this.open(Page::Usb, cx);
+            }),
+            cx.subscribe(&playlists, |this, _, _: &PickTracks, cx| {
+                this.open(Page::Tracks, cx);
+                this.tracks.update(cx, |t, cx| t.set_filter(Filter::Library, cx));
+            }),
             cx.subscribe(&overview, |this, _, e: &OpenTrack, cx| this.open_track(e.0, cx)),
             cx.subscribe(&tracks, |this, _, e: &OpenTrack, cx| this.open_track(e.0, cx)),
             cx.subscribe(&player, |this, _, e: &OpenTrack, cx| this.open_track(e.0, cx)),
@@ -139,7 +155,7 @@ impl Workspace {
         let scrollers = Scrollers {
             overview: scroller(overview.into(), false),
             sources: scroller(sources.into(), false),
-            usb: scroller(usb.into(), false),
+            usb: scroller(usb.clone().into(), false),
             settings: scroller(settings.clone().into(), false),
             track: scroller(track.clone().into(), false),
             docked_track: scroller(track.clone().into(), true),
@@ -149,6 +165,8 @@ impl Workspace {
             scrollers,
             settings,
             tracks,
+            playlists,
+            usb,
             track,
             player,
             updater,
@@ -162,6 +180,27 @@ impl Workspace {
 
     /// Beside the list on the track pages (the list stays as it is), else a page of its own.
     fn open_track(&mut self, id: i64, cx: &mut Context<Self>) {
+        if id < 0 {
+            // a file of the library: it becomes a track, then has a page
+            let db = self.data.read(cx).db().clone();
+            cx.spawn(async move |this, cx| {
+                let made = cx
+                    .background_spawn(async move { unz_core::store::as_tracks(&db.connect()?, &[id]) })
+                    .await;
+                this.update(cx, |this, cx| match made {
+                    Ok(ids) => {
+                        if let Some(&id) = ids.first() {
+                            this.data.update(cx, |d, cx| d.reload(cx));
+                            this.open_track(id, cx);
+                        }
+                    }
+                    Err(e) => log::warn!("opening a file of the library: {e:#}"),
+                })
+                .ok();
+            })
+            .detach();
+            return;
+        }
         self.track.update(cx, |t, cx| t.open(id, cx));
         let docked = matches!(self.page, Page::Tracks | Page::Review);
         self.track.update(cx, |t, cx| t.set_docked(docked, cx));
@@ -190,6 +229,8 @@ impl Workspace {
             self.settings.update(cx, |s, cx| s.mark_stale(cx));
         }
         self.page = page;
+        self.tracks
+            .update(cx, |t, cx| t.set_shown(matches!(page, Page::Tracks | Page::Review), cx));
         cx.notify();
     }
 
@@ -197,7 +238,7 @@ impl Workspace {
         // Copy the two numbers out: `snapshot` borrows `cx` for reading, and the
         // menu items below need `cx` for writing (cx.listener), which can't overlap.
         let snapshot = self.data.read(cx).snapshot();
-        let (review, total) = (snapshot.count(TrackStatus::NeedsReview), snapshot.tracks.len());
+        let (review, total) = (snapshot.count(TrackStatus::NeedsReview), snapshot.wanted().count());
         let item = |page: Page, icon: IconName, cx: &mut Context<Self>| {
             SidebarMenuItem::new(page.title())
                 .icon(icon)
@@ -211,6 +252,7 @@ impl Workspace {
                 // the number of tracks waiting, like an unread count
                 div().text_xs().when(review > 0, |d| d.child(review.to_string()))
             }))
+            .child(item(Page::Playlists, IconName::Disc3, cx))
             .child(item(Page::Sources, IconName::Rss, cx))
             .child(item(Page::Usb, IconName::Usb, cx))
             .child(item(Page::Settings, IconName::Settings, cx));
@@ -263,6 +305,50 @@ impl Workspace {
         Some((last.unwrap_or_else(|| "Soulseek connected".into()), false))
     }
 
+    /// Whether files are being analysed and how far it is; a click pauses or starts it.
+    fn analysis_button(&self, cx: &mut Context<Self>) -> Option<Button> {
+        let data = self.data.read(cx);
+        let a = data.activity().read(cx);
+        if !data.runs_worker() || !a.automatic || a.progress.files == 0 {
+            return None;
+        }
+        let far = format!("{} of {}", grouped(a.done()), grouped(a.progress.files));
+        let done = a.progress.waiting == 0;
+        let (label, tip) = if a.paused {
+            (
+                "Analysis paused".to_string(),
+                format!("{far} files analysed. Click to go on."),
+            )
+        } else if done {
+            (
+                "All analysed".to_string(),
+                "Click to pause: new files wait then.".to_string(),
+            )
+        } else {
+            (
+                format!("Analysing {far}"),
+                "BPM, beat grid, key, energy and sounds of your files. Click to pause.".to_string(),
+            )
+        };
+        let button = Button::new("analysis-toggle")
+            .icon(if a.paused {
+                IconName::CirclePause
+            } else {
+                IconName::AudioWaveform
+            })
+            .label(label)
+            .rounded(ButtonRounded::Size(px(16.)))
+            .tooltip(tip)
+            .on_click(
+                cx.listener(|this, _, _, cx| this.data.update(cx, |data, cx| data.toggle_pause(Pause::Analysis, cx))),
+            );
+        Some(match (a.paused, done) {
+            (true, _) => button.outline(),
+            (_, true) => button.ghost(),
+            _ => button.info(),
+        })
+    }
+
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.data.read(cx).snapshot().work_state();
         let (label, tip) = match state {
@@ -310,6 +396,7 @@ impl Workspace {
                 row.child(div().max_w(px(420.)).truncate().text_xs().text_color(color).child(text))
             })
             .child(self.updater.clone())
+            .children(self.analysis_button(cx))
             .child(toggle)
     }
 }
@@ -340,6 +427,7 @@ impl Render for Workspace {
             match self.page {
                 Page::Overview => scrolling(&self.scrollers.overview),
                 Page::Tracks | Page::Review => self.tracks.clone().cached(full()).into_any_element(),
+                Page::Playlists => self.playlists.clone().cached(full()).into_any_element(),
                 Page::Sources => scrolling(&self.scrollers.sources),
                 Page::Usb => scrolling(&self.scrollers.usb),
                 Page::Settings => scrolling(&self.scrollers.settings),
@@ -358,8 +446,8 @@ impl Render for Workspace {
                             .child(scrolling(&self.scrollers.docked_track)),
                     ),
             )
-        } else if track_list && data.loaded() {
-            body.p_6().child(page) // the table scrolls by itself
+        } else if (track_list || self.page == Page::Playlists) && data.loaded() {
+            body.p_6().child(page) // these scroll by themselves
         } else {
             body.child(page)
         };

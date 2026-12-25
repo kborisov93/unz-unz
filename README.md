@@ -3,7 +3,8 @@
 A desktop app that syncs YouTube playlists, SoundCloud likes/playlists, Bandcamp wishlists and
 Spotify playlists, finds the tracks on Soulseek through [slskd](https://github.com/slskd/slskd), downloads the best
 copy (lossless: FLAC, AIFF, WAV or ALAC; else MP3 320) and files it into a tagged library.
-Tracks you already have are skipped, and every source gets an .m3u8 playlist for Rekordbox.
+Tracks you already have are skipped, and every source gets an .m3u8 playlist for Rekordbox. You can also
+put together your own playlists from your whole library and export them to a USB stick for CDJs.
 It analyzes and tags the library, keeps looking for a better copy of anything that sounds
 worse than it should, tags each track by how it sounds (style, acid, breaks, vocals, hoover and
 more, and your own tags like "hypnotic" or "broken beat", taught by example), and puts it on a
@@ -114,7 +115,9 @@ The app keeps going on its own while it's open:
 - It skips tracks that are already in the library or in your extra scan folders (Settings), and marks them
   `in_library`. "Download anyway" on the track page overrides this.
 - It writes `<library>/_playlists/<source>.m3u8` in each source's order, including tracks you already had.
-  In Rekordbox: File > Import > Playlist.
+  Your own playlists go into `<library>/_playlists/My playlists/`. In Rekordbox: File > Import > Playlist.
+- It analyses your music files (BPM, beat grid, key, energy, sounds): the tracks of your lists first, then
+  the rest of your library. For thousands of files that takes hours; it goes on where it stopped.
 
 The pages:
 - **Overview:** what the worker is doing, searches and downloads in progress, the activity log, the tracks
@@ -122,14 +125,22 @@ The pages:
   - "Pause syncing" stops re-reading sources; "Pause downloading" stops new searches and downloads,
     and running downloads still finish. The **Sync on / Sync off** button in the header pauses or
     resumes both (amber "Sync partly on" when only one is paused).
-  - Both pauses are kept across restarts. Each source can also be paused on the Sources page.
+  - **Analysis** shows the files being analysed now, how many are done and what's next. "Pause analysing"
+    stops it after the files it's on (so does the button in the header). Tracks you pick with
+    "Analyse next" are still done while it's paused.
+  - The pauses are kept across restarts. Each source can also be paused on the Sources page.
 - **Tracks:** filter by status, by "Low quality", or by sound tag; search (also finds styles and
   tags), sort, widen columns and choose which ones show (**Columns**; all remembered). Two views:
   **List**, one line per track, and **Waveforms**, taller rows with the track's picture and its
   waveform. A track's picture is its play button, here, on the track page and in the player (like
   Spotify's). Clicking a row opens
   the track beside the list (drag the divider; ⤢ makes it a full page); right-click for Play,
-  Search again and Ignore.
+  Add to playlist, Analyse next, Search again and Ignore.
+  - **Whole library** shows every music file in your folders, also those that aren't from a list.
+  - The tick boxes (Shift takes everything in between, the one at the top all rows shown) let you put many
+    tracks into a playlist or have them analysed next.
+- **Playlists:** your own. Drag the tracks into order (or ↑ ↓), or sort them by BPM, key, energy, artist or
+  title; drop a track on another playlist to add it there. "Put on USB" goes on to the USB page.
 - **Review:** the tracks waiting for you to pick a file.
 - **Track page** (click any track): what matters first, the rest folded away (click a heading to
   open it; sections open by themselves when they need you):
@@ -147,14 +158,14 @@ The pages:
   Spotify playlists and albums are read from Spotify's public player page, so they need no
   account or setup, but only the first 100 tracks of a list are seen, and only public lists
   (not Liked Songs). Spotify's own API would need Premium and a developer app for each user.
-- **USB:** put the library (or some sources, each as a playlist) on a USB stick for Pioneer
+- **USB:** put everything, or the playlists and sources you tick, on a USB stick for Pioneer
   players, in the old Device Library format, the new OneLibrary, or both; check a stick; write a
   `rekordbox.xml` for Rekordbox itself.
 - **Settings:** the Soulseek account, download folder, folders to check for tracks you already have,
   accepted formats, thresholds, Bandcamp. These are stored in the database and override `config.toml`.
 
 The player at the bottom keeps playing while you move between pages (▶ in the track list). It
-has two sizes (the ⤢ button): **Mini**, one line with a seek bar, and **Deck**, like a CDJ's
+has a volume control and two sizes (the ⤢ button): **Mini**, one line with a seek bar, and **Deck**, like a CDJ's
 screen: the picture, BPM, key and file, a few bars around the playhead with the beat grid and cues,
 and the whole track below; click either waveform to jump there, and turn the mouse wheel on the
 upper one to zoom.
@@ -181,10 +192,12 @@ unz candidates 42 --misses
 unz pick 42 1234              # download a specific candidate
 unz retry 42 --query "artist title remixer"
 unz ignore 42
-unz pause [--sync|--downloads] # pause syncing and/or downloading (both by default)
-unz resume [--sync|--downloads]
+unz pause [--sync|--downloads|--analysis] # pause syncing and downloading, or only what you name
+unz resume [--sync|--downloads|--analysis]
 unz scan                      # index library + scan folders, mark tracks you already have
-unz playlists                 # rewrite the per-source .m3u8 files
+unz playlists                 # rewrite the .m3u8 files (per source, and your own playlists)
+unz playlist create Friday    # your own playlists; also list, show, rename, delete
+unz playlist add 1 42 "/music/Artist - Title.flac"   # tracks or files; `remove 1 42` takes one out
 unz check --library           # spectrum check for fakes (or give files)
 unz quality list              # files that sound bad, and tracks still looking for a better one
 unz quality retry --all-flagged   # search again for better versions (or give track numbers)
@@ -198,7 +211,7 @@ unz sound like 42             # tracks that sound like track 42
 unz analyze [--compare]       # BPM, key, energy, cues for the library
 unz tag [--analysis] [--online] [--clean [--apply]]
 unz usb drives                # USB sticks found
-unz usb export /media/you/STICK [--source 1] [--format old|new|both] [--replace]
+unz usb export /media/you/STICK [--source 1] [--playlist 1] [--format old|new|both] [--replace]
 unz usb check /media/you/STICK
 unz rekordbox data/rekordbox.xml
 unz slskd check               # is slskd up and logged in?

@@ -22,7 +22,7 @@ use unz_core::slskd_manager::SlskdManager;
 use unz_core::sources::YtDlp;
 use unz_core::tagging::{self, clean, online};
 use unz_core::worker::Worker;
-use unz_core::{actions, library_index, playlists, quality, rekordbox, store, sync};
+use unz_core::{actions, library_index, own_playlists, playlists, quality, rekordbox, store, sync};
 
 #[derive(Parser)]
 #[command(name = "unz", version, about = "Sync music lists and fetch the tracks from Soulseek")]
@@ -71,8 +71,12 @@ enum Command {
     Resume(PauseWhat),
     /// Index the library and the extra folders, then mark tracks you already have.
     Scan,
-    /// Write one .m3u8 per source into <library>/_playlists, in the source's order.
+    /// Write one .m3u8 per source into <library>/_playlists, in the source's order, and
+    /// one for each of your own playlists.
     Playlists,
+    /// Your own playlists: put tracks together, then `unz usb export --playlist`.
+    #[command(subcommand)]
+    Playlist(PlaylistCommand),
     /// Track counts by status.
     Status,
     /// Lets an AI assistant (e.g. Claude) look through the library and fix it:
@@ -147,6 +151,9 @@ enum Command {
         /// Only these sources (by number, see `unz source list`).
         #[arg(long = "source")]
         sources: Vec<i64>,
+        /// Only these of your own playlists (by number, see `unz playlist list`).
+        #[arg(long = "playlist")]
+        playlists: Vec<i64>,
     },
     /// Put the library on a USB stick for Pioneer players (no Rekordbox needed).
     #[command(subcommand)]
@@ -177,6 +184,40 @@ enum Command {
         /// Show only suspect and fake files.
         #[arg(long)]
         problems: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum PlaylistCommand {
+    /// Your playlists, by number.
+    List,
+    /// The tracks of a playlist, in order.
+    Show {
+        playlist: i64,
+    },
+    /// Make a new one.
+    Create {
+        name: String,
+    },
+    Rename {
+        playlist: i64,
+        name: String,
+    },
+    /// Delete a playlist (its tracks stay).
+    Delete {
+        playlist: i64,
+    },
+    /// Put tracks (by number, see `unz tracks`) or files of the library at the end.
+    Add {
+        playlist: i64,
+        #[arg(required = true)]
+        tracks: Vec<String>,
+    },
+    /// Take tracks out.
+    Remove {
+        playlist: i64,
+        #[arg(required = true)]
+        track_ids: Vec<i64>,
     },
 }
 
@@ -239,6 +280,9 @@ enum UsbCommand {
         /// Only these sources (by number); default: every downloaded track.
         #[arg(long = "source")]
         sources: Vec<i64>,
+        /// Only these of your own playlists (by number, see `unz playlist list`).
+        #[arg(long = "playlist")]
+        playlists: Vec<i64>,
         /// old: Device Library only (export.pdb); new: OneLibrary only; both (default).
         #[arg(long, default_value = "both")]
         format: String,
@@ -291,6 +335,9 @@ struct PauseWhat {
     /// Only searching and downloading.
     #[arg(long)]
     downloads: bool,
+    /// Only analysing the library's files (not part of "both").
+    #[arg(long)]
+    analysis: bool,
 }
 
 fn main() {
@@ -369,9 +416,14 @@ fn run(command: Command) -> Result<i32> {
             println!("Ignored {} track(s).", track_ids.len());
             Ok(0)
         }
+        Command::Playlist(command) => playlist(&db.connect()?, command),
         Command::Analyze { files, compare } => analyze(&db, &s, files, compare),
-        Command::Rekordbox { path, sources } => {
-            let export = rekordbox::collect(&db.connect()?, &s, &sources)?;
+        Command::Rekordbox {
+            path,
+            sources,
+            playlists,
+        } => {
+            let export = rekordbox::collect(&db.connect()?, &s, &rekordbox::Selection { sources, playlists })?;
             rekordbox::xml::write(&export, &path)?;
             println!(
                 "{}: {} tracks, {} playlists.",
@@ -384,6 +436,7 @@ fn run(command: Command) -> Result<i32> {
         Command::Usb(UsbCommand::Export {
             target,
             sources,
+            playlists,
             format,
             replace,
         }) => {
@@ -392,7 +445,7 @@ fn run(command: Command) -> Result<i32> {
                 one_library: format != "old",
                 replace_foreign: replace,
             };
-            let export = rekordbox::collect(&db.connect()?, &s, &sources)?;
+            let export = rekordbox::collect(&db.connect()?, &s, &rekordbox::Selection { sources, playlists })?;
             let mut last = String::new();
             let report = rekordbox::usb::export(&target, &export, &options, &mut |_, what| {
                 if what != last && !what.starts_with("Copying") {
@@ -790,8 +843,58 @@ fn run_worker(db: Database, base: Settings) -> Result<i32> {
     Ok(0)
 }
 
+fn playlist(conn: &Connection, command: PlaylistCommand) -> Result<i32> {
+    match command {
+        PlaylistCommand::List => {
+            for p in own_playlists::all(conn)? {
+                println!("{:>4}  {} ({} tracks)", p.id, p.name, p.tracks.len());
+            }
+        }
+        PlaylistCommand::Show { playlist } => {
+            for (n, id) in own_playlists::tracks(conn, playlist)?.into_iter().enumerate() {
+                if let Some(row) = store::track(conn, id)? {
+                    let missing = if row.local_path.is_none() {
+                        "  (no file yet)"
+                    } else {
+                        ""
+                    };
+                    println!("{:>3}. [{id}] {} - {}{missing}", n + 1, row.artist, row.full_title());
+                }
+            }
+        }
+        PlaylistCommand::Create { name } => {
+            let id = own_playlists::create(conn, &name)?;
+            println!("Playlist {id} made.");
+        }
+        PlaylistCommand::Rename { playlist, name } => own_playlists::rename(conn, playlist, &name)?,
+        PlaylistCommand::Delete { playlist } => own_playlists::delete(conn, playlist)?,
+        PlaylistCommand::Add { playlist, tracks } => {
+            let mut ids = Vec::new();
+            for t in &tracks {
+                match t.parse::<i64>() {
+                    Ok(id) if id > 0 && store::track(conn, id)?.is_some() => ids.push(id),
+                    Ok(id) => bail!("there is no track {id}"),
+                    Err(_) => {
+                        let path = dunce::canonicalize(t).with_context(|| format!("there is no track or file {t}"))?;
+                        library_index::add_file(conn, &path)?;
+                        let file: i64 = conn.query_row(
+                            "SELECT id FROM library_files WHERE path = ?1",
+                            [path.to_string_lossy()],
+                            |r| r.get(0),
+                        )?;
+                        ids.extend(store::as_tracks(conn, &[-file])?);
+                    }
+                }
+            }
+            println!("{} added.", own_playlists::add(conn, playlist, &ids)?);
+        }
+        PlaylistCommand::Remove { playlist, track_ids } => own_playlists::remove(conn, playlist, &track_ids)?,
+    }
+    Ok(0)
+}
+
 fn set_pause(conn: &Connection, paused: bool, what: PauseWhat) -> Result<i32> {
-    let both = !what.sync && !what.downloads;
+    let both = !what.sync && !what.downloads && !what.analysis;
     let mut done = vec![];
     if both || what.sync {
         config::save(conn, "worker.sync_paused", paused.into())?;
@@ -800,6 +903,10 @@ fn set_pause(conn: &Connection, paused: bool, what: PauseWhat) -> Result<i32> {
     if both || what.downloads {
         config::save(conn, "worker.downloads_paused", paused.into())?;
         done.push("downloading");
+    }
+    if what.analysis {
+        config::save(conn, "worker.analysis_paused", paused.into())?;
+        done.push("analysing");
     }
     println!(
         "{} {} (a running app or `unz run` picks it up within seconds)",

@@ -6,7 +6,7 @@
 //! changes. Changes run on a background thread too (see [`AppData::run`]), so a
 //! slow disk or network never freezes the window.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -15,9 +15,11 @@ use anyhow::Result;
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::*;
 use unz_core::actions::{self, Now, SettingsForm};
+use unz_core::analysis::{self, Progress};
 use unz_core::config::{self, Settings};
 use unz_core::db::Database;
 use unz_core::models::{Track, TrackStatus};
+use unz_core::own_playlists::{self, OwnPlaylist};
 use unz_core::pipeline::Pipeline;
 use unz_core::slskd::SlskdClient;
 use unz_core::slskd_manager::{ManagerState, SlskdManager};
@@ -36,12 +38,23 @@ const CLOSE_WITHIN: Duration = Duration::from_secs(3);
 pub struct Snapshot {
     /// Shared, not copied: the track table and the overview read the same list.
     pub tracks: Arc<Vec<TrackRow>>,
+    /// Where in `tracks` a track is, by its number.
+    places: Arc<HashMap<i64, usize>>,
+    /// Every music file of the library: the tracks above that have a file, and the files
+    /// that aren't tracks (see `store::other_files`). Only read while a page shows them
+    /// (`AppData::show_library`): there can be thousands.
+    pub files: Arc<Vec<TrackRow>>,
+    /// The user's own playlists.
+    pub playlists: Arc<Vec<OwnPlaylist>>,
     pub counts: Vec<(TrackStatus, i64)>,
     pub sources: Vec<SourceRow>,
     /// `config.toml` and the environment, with the values changed in the app on top.
     pub settings: Settings,
     pub sync_paused: bool,
     pub downloads_paused: bool,
+    pub analysis_paused: bool,
+    /// How far the analysis is; shown through `AppData::activity`.
+    progress: Progress,
     /// Searches and downloads in flight.
     pub now: Now,
     /// Files in the library index, and how many of each type.
@@ -58,32 +71,134 @@ pub struct Snapshot {
 
 /// A hash of what the pages show. Every few seconds the database is read again;
 /// most of the time nothing changed, and redrawing the list, re-reading the open
-/// track and so on for nothing makes the player's waveform stutter.
+/// track and so on for nothing makes the player's waveform stutter. This part is
+/// worked out in the background: with a big library it's a lot of text.
 fn fingerprint(s: &Snapshot) -> u64 {
     use std::hash::{Hash as _, Hasher as _};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     // `Debug` prints every field, so a new field can't be forgotten here
     format!(
-        "{:?}{:?}{:?}{:?}{}{}{:?}{:?}",
-        s.tracks, s.counts, s.sources, s.settings, s.sync_paused, s.downloads_paused, s.now, s.library
+        "{:?}{:?}{:?}{:?}{}{}{}{:?}{:?}{:?}{:?}",
+        s.tracks,
+        s.counts,
+        s.sources,
+        s.settings,
+        s.sync_paused,
+        s.downloads_paused,
+        s.analysis_paused,
+        s.now,
+        s.library,
+        s.files,
+        s.playlists,
     )
     .hash(&mut h);
     let mut art: Vec<_> = s.art.iter().collect();
     art.sort();
     art.hash(&mut h);
-    if let Some(w) = &s.worker {
-        // the time of the last tick changes on every tick and isn't shown
-        let w = WorkerState {
-            last_tick: None,
-            ..w.clone()
-        };
-        format!("{w:?}").hash(&mut h);
-    }
-    format!("{:?}", s.slskd).hash(&mut h);
     h.finish()
 }
 
+/// The same with the worker's and slskd's state, which only this app knows.
+fn with_engine(stamp: u64, s: &Snapshot) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    stamp.hash(&mut h);
+    // the time of the last tick changes on every tick and isn't worth a redraw
+    format!("{:?}{:?}", s.worker.as_ref().map(WorkerState::at_rest), s.slskd).hash(&mut h);
+    h.finish()
+}
+
+/// How far the analysis is. Apart from the snapshot: it changes every few seconds
+/// for hours, and only the few places that show it should be drawn again for it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Activity {
+    pub progress: Progress,
+    pub paused: bool,
+    /// Analysis or the sound model is on (else only what's asked for is analysed).
+    pub automatic: bool,
+    /// The files being analysed right now.
+    pub analysing: Vec<String>,
+    /// Minutes until all is done, at the speed of the last files.
+    pub minutes_left: Option<u64>,
+    asked: HashMap<String, usize>,
+}
+
+/// Where a file is with its analysis.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileState {
+    /// There is no file (yet).
+    None,
+    Analysing,
+    /// Asked for: the how-manieth in the row.
+    Next(usize),
+    Waiting,
+    Done,
+    Failed(String),
+}
+
+impl Activity {
+    fn of(s: &Snapshot) -> Activity {
+        let progress = s.progress.clone();
+        let text = |p: &PathBuf| p.to_string_lossy().into_owned();
+        let analysing: Vec<String> = s.worker.iter().flat_map(|w| w.analysing.values()).map(text).collect();
+        let paused = s.analysis_paused;
+        let left = progress.waiting.max(0) as f64;
+        let pace = s.worker.as_ref().and_then(WorkerState::pace);
+        Activity {
+            minutes_left: pace.filter(|_| !paused && left > 0.0).map(|p| (left / p).ceil() as u64),
+            paused,
+            automatic: s.settings.analysis.enabled || s.settings.sound.enabled || s.settings.quality.check_downloads,
+            analysing,
+            asked: progress
+                .asked
+                .iter()
+                .enumerate()
+                .map(|(i, p)| (text(p), i + 1))
+                .collect(),
+            progress,
+        }
+    }
+
+    /// How many files are done.
+    pub fn done(&self) -> i64 {
+        (self.progress.files - self.progress.waiting).max(0)
+    }
+
+    pub fn state_of(&self, row: &TrackRow, settings: &Settings) -> FileState {
+        let Some(path) = &row.track.local_path else {
+            return FileState::None;
+        };
+        if self.analysing.contains(path) {
+            FileState::Analysing
+        } else if let Some(n) = self.asked.get(path) {
+            FileState::Next(*n)
+        } else if let Some(e) = &row.file.error {
+            FileState::Failed(e.clone())
+        } else if row.file.version >= analysis::VERSION
+            && (!settings.sound.enabled || row.file.sound_version >= unz_core::sound::VERSION)
+        {
+            FileState::Done
+        } else {
+            FileState::Waiting
+        }
+    }
+}
+
 impl Snapshot {
+    /// A track, or a file of the library, by the number of its row.
+    pub fn row(&self, id: i64) -> Option<&TrackRow> {
+        match self.places.get(&id) {
+            Some(&i) => self.tracks.get(i),
+            None => self.files.iter().find(|r| r.track.id == id),
+        }
+    }
+
+    /// The tracks of the lists that are followed: without files of the library that are
+    /// only there because they're in a playlist or were opened.
+    pub fn wanted(&self) -> impl Iterator<Item = &TrackRow> {
+        self.tracks.iter().filter(|r| r.track.kind != store::FILE_KIND)
+    }
+
     /// The track's picture: the one made for it, else its source's link.
     pub fn picture(&self, track: &Track) -> Option<ImageSource> {
         match self.art.get(&track.id) {
@@ -126,7 +241,7 @@ struct Engine {
 
 impl Engine {
     fn wanted() -> bool {
-        std::env::var("UNZ_RUST_WORKER").map_or(true, |v| v != "0")
+        !cfg!(test) && std::env::var("UNZ_RUST_WORKER").map_or(true, |v| v != "0")
     }
 
     fn start(db: &Database, base: &Settings) -> Engine {
@@ -168,11 +283,12 @@ impl Snapshot {
     }
 }
 
-/// Which of the two pauses.
+/// What can be paused.
 #[derive(Clone, Copy)]
 pub enum Pause {
     Sync,
     Downloads,
+    Analysis,
 }
 
 pub struct AppData {
@@ -181,6 +297,9 @@ pub struct AppData {
     /// app are read from the database on every refresh.
     base: Settings,
     snapshot: Snapshot,
+    activity: Entity<Activity>,
+    /// A page shows every file of the library (see `Snapshot::files`).
+    show_library: bool,
     loaded: bool,
     /// The last error, shown in the window until dismissed or the next success.
     error: Option<SharedString>,
@@ -192,15 +311,33 @@ pub struct AppData {
 }
 
 /// Reads everything; runs on a background thread, so it opens its own connection.
-fn load(db: &Database, base: &Settings) -> Result<Snapshot> {
+fn load(db: &Database, base: &Settings, whole_library: bool) -> Result<Snapshot> {
     let conn = db.connect()?;
     let settings = base.with_overrides(&conn)?;
-    Ok(Snapshot {
-        tracks: Arc::new(store::tracks(&conn)?),
+    let tracks = store::tracks(&conn)?;
+    let mut files = Vec::new();
+    if whole_library {
+        files = store::other_files(&conn, &tracks)?;
+        let mut paths = HashSet::new();
+        files.extend(
+            tracks
+                .iter()
+                .filter(|r| r.track.local_path.as_ref().is_some_and(|p| paths.insert(p.clone())))
+                .cloned(),
+        );
+        files.sort_by_cached_key(|r| (r.track.artist.to_lowercase(), r.track.title.to_lowercase(), r.track.id));
+    }
+    let mut snapshot = Snapshot {
+        places: Arc::new(tracks.iter().enumerate().map(|(i, r)| (r.track.id, i)).collect()),
+        tracks: Arc::new(tracks),
+        files: Arc::new(files),
+        playlists: Arc::new(own_playlists::all(&conn)?),
+        progress: analysis::progress(&conn, &settings)?,
         counts: store::status_counts(&conn)?,
         sources: store::sources(&conn)?,
         sync_paused: settings.worker.sync_paused,
         downloads_paused: settings.worker.downloads_paused,
+        analysis_paused: settings.worker.analysis_paused,
         now: actions::now_playing(&conn)?,
         library: actions::library_stats(&conn)?,
         art: Arc::new(pictures(&settings)),
@@ -208,7 +345,9 @@ fn load(db: &Database, base: &Settings) -> Result<Snapshot> {
         settings,
         worker: None,
         slskd: None,
-    })
+    };
+    snapshot.stamp = fingerprint(&snapshot);
+    Ok(snapshot)
 }
 
 impl AppData {
@@ -243,6 +382,8 @@ impl AppData {
                 settings,
                 ..Snapshot::default()
             },
+            activity: cx.new(|_| Activity::default()),
+            show_library: false,
             loaded: false,
             error: None,
             notice: None,
@@ -258,6 +399,19 @@ impl AppData {
 
     pub fn settings(&self) -> &Settings {
         &self.snapshot.settings
+    }
+
+    /// How far the analysis is; observe it to follow along.
+    pub fn activity(&self) -> Entity<Activity> {
+        self.activity.clone()
+    }
+
+    /// Reads every file of the library from now on, or no longer.
+    pub fn show_library(&mut self, show: bool, cx: &mut Context<Self>) {
+        if self.show_library != show {
+            self.show_library = show;
+            self.reload(cx);
+        }
     }
 
     pub fn db(&self) -> &Database {
@@ -287,16 +441,28 @@ impl AppData {
     /// Re-reads the database in the background, then tells observers.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         let (db, base) = (self.db.clone(), self.base.clone());
+        let whole_library = self.show_library;
         cx.spawn(async move |this, cx| {
-            let result = cx.background_spawn(async move { load(&db, &base) }).await;
+            let result = cx
+                .background_spawn(async move { load(&db, &base, whole_library) })
+                .await;
             this.update(cx, |data, cx| {
                 match result {
+                    // asked for before the library was wanted: the next one has it
+                    Ok(_) if whole_library != data.show_library => return,
                     Ok(mut snapshot) => {
                         if let Some(engine) = &data.engine {
                             snapshot.worker = Some(engine.worker.state());
                             snapshot.slskd = Some(engine.manager.state());
                         }
-                        snapshot.stamp = fingerprint(&snapshot);
+                        snapshot.stamp = with_engine(snapshot.stamp, &snapshot);
+                        let activity = Activity::of(&snapshot);
+                        data.activity.update(cx, |a, cx| {
+                            if *a != activity {
+                                *a = activity;
+                                cx.notify();
+                            }
+                        });
                         let same = data.loaded && data.error.is_none() && snapshot.stamp == data.snapshot.stamp;
                         data.snapshot = snapshot;
                         data.loaded = true;
@@ -386,13 +552,81 @@ impl AppData {
                 "searching and downloading",
                 !self.snapshot.downloads_paused,
             ),
+            Pause::Analysis => ("worker.analysis_paused", "analysing", !self.snapshot.analysis_paused),
         };
         match which {
             Pause::Sync => self.snapshot.sync_paused = paused,
             Pause::Downloads => self.snapshot.downloads_paused = paused,
+            Pause::Analysis => {
+                self.snapshot.analysis_paused = paused;
+                self.activity.update(cx, |a, cx| {
+                    a.paused = paused;
+                    cx.notify();
+                });
+            }
         }
         log::info!("{what} {}", if paused { "paused" } else { "resumed" });
         self.change(cx, move |conn| config::save(conn, key, paused.into()));
+    }
+
+    /// Analyses the files of these rows next, in this order (again, if they were before).
+    pub fn analyse_next(&mut self, ids: &[i64], cx: &mut Context<Self>) {
+        let paths = self.paths(ids);
+        let without = ids.len() - paths.len();
+        self.run(cx, move |db, _| {
+            analysis::ask(&db.connect()?, &paths)?;
+            let mut text = match paths.len() {
+                1 => "This track is analysed next.".to_owned(),
+                n => format!("These {n} tracks are analysed next."),
+            };
+            if without > 0 {
+                text += &format!(" {without} without a file left out.");
+            }
+            Ok(Some(text))
+        });
+    }
+
+    /// Takes them off the list again.
+    pub fn analyse_later(&mut self, ids: &[i64], cx: &mut Context<Self>) {
+        let paths = self.paths(ids);
+        self.change(cx, move |conn| analysis::take_back(conn, &paths));
+    }
+
+    /// Takes everything off the list of files asked for.
+    pub fn forget_asked(&mut self, cx: &mut Context<Self>) {
+        self.change(cx, |conn| analysis::take_back(conn, &analysis::asked(conn)?));
+    }
+
+    fn paths(&self, ids: &[i64]) -> Vec<PathBuf> {
+        ids.iter()
+            .filter_map(|id| self.snapshot.row(*id)?.track.local_path.clone())
+            .map(PathBuf::from)
+            .collect()
+    }
+
+    /// Puts rows (tracks, or files of the library) into a playlist; `None`: a new one.
+    pub fn add_to_playlist(&mut self, playlist: Option<i64>, ids: Vec<i64>, cx: &mut Context<Self>) {
+        self.run(cx, move |db, _| {
+            let conn = db.connect()?;
+            let tracks = store::as_tracks(&conn, &ids)?;
+            let playlist = match playlist {
+                Some(id) => id,
+                None => own_playlists::create(&conn, &own_playlists::free_name(&conn)?)?,
+            };
+            let added = own_playlists::add(&conn, playlist, &tracks)?;
+            let name = own_playlists::all(&conn)?
+                .into_iter()
+                .find(|p| p.id == playlist)
+                .map(|p| p.name)
+                .unwrap_or_default();
+            let there = tracks.len() - added;
+            Ok(Some(match (added, there) {
+                (0, 1) => format!("It's already in \"{name}\"."),
+                (0, _) => format!("They're already in \"{name}\"."),
+                (n, 0) => format!("{n} added to \"{name}\"."),
+                (n, m) => format!("{n} added to \"{name}\", {m} were in it already."),
+            }))
+        });
     }
 
     /// Sync every source now, even if syncing is paused.
@@ -415,7 +649,7 @@ impl AppData {
     }
 
     pub fn runs_worker(&self) -> bool {
-        self.engine.is_some()
+        self.engine.is_some() || cfg!(test) // the tests look at the pages as they normally are
     }
 
     /// Downloads this file for this track now (e.g. after review).

@@ -212,6 +212,8 @@ pub struct WorkerSettings {
     pub sync_paused: bool,
     /// No new searches or downloads (running ones still finish).
     pub downloads_paused: bool,
+    /// No new files are analysed, except those asked for (`analysis::ask`).
+    pub analysis_paused: bool,
 }
 
 impl Default for WorkerSettings {
@@ -221,6 +223,7 @@ impl Default for WorkerSettings {
             tick_s: 10.0,
             sync_paused: false,
             downloads_paused: false,
+            analysis_paused: false,
         }
     }
 }
@@ -437,6 +440,8 @@ pub struct UiSettings {
     pub track_view: String,
     /// The player: "mini" (a bar) or "deck" (artwork, waveform with the beat grid, details).
     pub player_view: String,
+    /// The player's volume, 0 to 1; not set: full.
+    pub volume: Option<f32>,
     /// The version that ran last, to show what's new after an update.
     pub seen_version: String,
 }
@@ -450,9 +455,11 @@ pub struct UsbSettings {
     pub device_library: bool,
     /// The new OneLibrary (exportLibrary.db): CDJ-3000X, XDJ-AZ, OPUS-QUAD, OMNIS-DUO.
     pub one_library: bool,
-    /// The sources (by number) whose tracks go on the stick, each as a playlist;
-    /// empty: every downloaded track, with every source as a playlist.
+    /// The sources (by number) whose tracks go on the stick, each as a playlist.
+    /// With no playlists either: every downloaded track, and all lists.
     pub sources: Vec<i64>,
+    /// The user's own playlists (by number) that go on the stick.
+    pub playlists: Vec<i64>,
 }
 
 impl Default for UsbSettings {
@@ -462,6 +469,7 @@ impl Default for UsbSettings {
             device_library: true,
             one_library: true,
             sources: Vec::new(),
+            playlists: Vec::new(),
         }
     }
 }
@@ -480,6 +488,7 @@ pub const EDITABLE: &[&str] = &[
     "bandcamp.cookies_from_browser",
     "worker.sync_paused",
     "worker.downloads_paused",
+    "worker.analysis_paused",
     "soulseek.username",
     "soulseek.password",
     "soulseek.shared_dirs",
@@ -501,10 +510,12 @@ pub const EDITABLE: &[&str] = &[
     "usb.device_library",
     "usb.one_library",
     "usb.sources",
+    "usb.playlists",
     "ui.track_columns",
     "ui.track_view",
     "ui.hidden_columns",
     "ui.player_view",
+    "ui.volume",
     "ui.seen_version",
     "sound.enabled",
     "sound.write_genre",

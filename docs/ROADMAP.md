@@ -56,8 +56,18 @@ unz-unz started as a Python program with a web dashboard. It is now a Rust deskt
   vocal, hoover, reese, supersaw, piano, strings, siren, robot voice) and the energy come from
   small detectors on the same numbers (`ears.rs`).
 
+## Done: steering the analysis, and your own playlists
+
+- [x] **The analysis** can be seen (header, Overview, a column in the list), paused, and told which
+  tracks to do next (`analysis_queue`).
+- [x] **Your own playlists** (`own_playlists.rs`) from the whole library, in any order, on the stick and
+  as .m3u8. A file that isn't from a list becomes a track of the kind "file" when it's used.
+- [x] **Volume and mute** in the player.
+- [x] **Tests of the pages** (`ui_tests.rs`), clicked through in a window that isn't shown.
+
 ## Next
 
+- **More for playlists:** folders, previous/next in the player, and taking a playlist over from Rekordbox.
 - **My Tags on the stick.** OneLibrary has "My Tag" (the CDJ-3000X filters by it); the sound
   tags go into the comment for now. rbox reads My Tags; writing them needs a look at its tables.
 - **Mood and feel heads.** Essentia has small models on the same embeddings (danceability,

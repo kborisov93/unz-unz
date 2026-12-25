@@ -112,7 +112,11 @@ pub fn sync_source(conn: &mut Connection, source_id: i64, fetcher: &dyn Fetcher)
             .query_row("SELECT id FROM tracks WHERE key = ?1", [&key], |r| r.get(0))
             .optional()?;
         let track_id = match track_id {
-            Some(id) => id,
+            Some(id) => {
+                // a file of the library that was used in a playlist: now it's wanted too
+                tx.execute("UPDATE tracks SET kind = 'track' WHERE id = ?1 AND kind = 'file'", [id])?;
+                id
+            }
             None => {
                 let is_track = p.kind == Kind::Track;
                 let status = if is_track {

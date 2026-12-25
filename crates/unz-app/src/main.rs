@@ -14,11 +14,14 @@ mod http;
 mod logging;
 mod overview;
 mod player;
+mod playlists_page;
 mod settings_page;
 mod sources;
 mod text;
 mod track_page;
 mod tracks;
+#[cfg(test)]
+mod ui_tests;
 mod updater;
 mod usb_page;
 mod waveform_view;

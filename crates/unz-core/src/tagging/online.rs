@@ -663,12 +663,13 @@ pub fn tag_track(conn: &Connection, settings: &Settings, web: &dyn Web, track_id
     Ok(outcome)
 }
 
-/// The next downloaded track that hasn't been looked up (or not in 30 days).
+/// The next downloaded track that hasn't been looked up (or not in 30 days). The
+/// user's own files that are just in a playlist are left as they are.
 pub fn next_untagged(conn: &Connection) -> Result<Option<i64>> {
     let since = format_time(now() - TimeDelta::days(CACHE_DAYS));
     Ok(conn
         .query_row(
-            "SELECT t.id FROM tracks t WHERE t.local_path IS NOT NULL
+            "SELECT t.id FROM tracks t WHERE t.local_path IS NOT NULL AND t.kind != 'file'
                AND NOT EXISTS (SELECT 1 FROM lookup_cache c
                                WHERE c.track_id = t.id AND c.service = 'musicbrainz' AND c.fetched_at >= ?1)
              ORDER BY t.imported_at DESC LIMIT 1",

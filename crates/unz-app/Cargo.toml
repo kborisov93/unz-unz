@@ -33,3 +33,8 @@ cpal = "0.18"
 # embeds the icon into unz-unz.exe (see build.rs)
 [build-dependencies]
 winresource = "0.1"
+
+# the tests draw the real pages, in a window that is never shown
+[dev-dependencies]
+gpui-kit = { version = "0.13.0", features = ["test-support"] }
+tempfile = "3"

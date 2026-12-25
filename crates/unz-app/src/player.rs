@@ -99,6 +99,9 @@ pub struct PlayerBar {
     clock: Option<(Clock, Instant)>,
     /// Bars either side of the playhead in the zoomed waveform.
     zoom_bars: f64,
+    /// The volume control, 0-1.
+    volume: Entity<SliderState>,
+    muted: bool,
     _tick: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -120,14 +123,32 @@ impl PlayerBar {
                 cx.notify();
             }
         });
+        let level = data.read(cx).settings().ui.volume.unwrap_or(1.0).clamp(0.0, 1.0);
+        let volume = cx.new(|_| SliderState::new().min(0.).max(1.).step(0.01).default_value(level));
+        let volume_changed = cx.subscribe(&volume, |this, _, event: &SliderEvent, cx| {
+            let (SliderEvent::Change(value) | SliderEvent::Release(value)) = event;
+            let level = value.start();
+            this.muted = false; // moving it is asking to hear something
+            this.player.set_volume(level);
+            if matches!(event, SliderEvent::Release(_)) {
+                this.data.update(cx, |d, cx| {
+                    d.change(cx, move |c| unz_core::config::save(c, "ui.volume", level.into()))
+                });
+            }
+            cx.notify();
+        });
+        let mut player = Player::default();
+        player.set_volume(level);
         let view = match data.read(cx).settings().ui.player_view.as_str() {
             "deck" => View::Deck,
             _ => View::Mini,
         };
         PlayerBar {
             data,
-            player: Player::default(),
+            player,
             seek,
+            volume,
+            muted: false,
             duration_hint: None,
             dragging: false,
             error: None,
@@ -137,7 +158,7 @@ impl PlayerBar {
             zoom_bars: ZOOM_BARS,
             shown_state: None,
             _tick: None,
-            _subscriptions: vec![subscription],
+            _subscriptions: vec![subscription, volume_changed],
         }
     }
 
@@ -347,6 +368,52 @@ impl PlayerBar {
         )
     }
 
+    /// Silence, or back to the volume it had.
+    fn toggle_mute(&mut self, cx: &mut Context<Self>) {
+        self.muted = !self.muted;
+        let level = self.volume.read(cx).value().start();
+        self.player.set_volume(if self.muted { 0.0 } else { level });
+        cx.notify();
+    }
+
+    fn play_button(&self, cx: &mut Context<Self>) -> Button {
+        let paused = self.player.paused();
+        Button::new("player-pause")
+            .icon(if paused { IconName::Play } else { IconName::Pause })
+            .ghost()
+            .small()
+            .tooltip(if paused { "Play" } else { "Pause" })
+            .on_click(cx.listener(|this, _, _, cx| this.toggle(cx)))
+    }
+
+    /// The mute button and the volume.
+    fn volume_control(&self, cx: &mut Context<Self>) -> Div {
+        let level = self.volume.read(cx).value().start();
+        let silent = self.muted || level == 0.0;
+        let icon = match level {
+            _ if silent => IconName::VolumeX,
+            l if l < 0.5 => IconName::Volume1,
+            _ => IconName::Volume2,
+        };
+        h_flex()
+            .flex_none()
+            .gap_1()
+            .child(
+                Button::new("player-mute")
+                    .icon(icon)
+                    .ghost()
+                    .small()
+                    .tooltip(if self.muted { "Sound on" } else { "Mute" })
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_mute(cx))),
+            )
+            .child(
+                div()
+                    .w(px(90.))
+                    .when(self.muted, |d| d.opacity(0.4))
+                    .child(Slider::new(&self.volume).accessibility_label("Volume")),
+            )
+    }
+
     fn close_button(&self, cx: &mut Context<Self>) -> Button {
         Button::new("player-stop")
             .icon(IconName::X)
@@ -372,13 +439,7 @@ impl PlayerBar {
     /// The track playing, as the list knows it.
     fn row(&self, cx: &App) -> Option<TrackRow> {
         let id = self.playing()?;
-        self.data
-            .read(cx)
-            .snapshot()
-            .tracks
-            .iter()
-            .find(|r| r.track.id == id)
-            .cloned()
+        self.data.read(cx).snapshot().row(id).cloned()
     }
 
     fn mini(&mut self, label: SharedString, track_id: i64, cx: &mut Context<Self>) -> AnyElement {
@@ -392,6 +453,7 @@ impl PlayerBar {
             .border_color(cx.theme().border)
             .bg(cx.theme().secondary)
             .child(self.own_cover(track_id, 40.0, cx))
+            .child(self.play_button(cx))
             .child(
                 div()
                     .id("player-title")
@@ -424,6 +486,7 @@ impl PlayerBar {
                         .child(e),
                 )
             })
+            .child(self.volume_control(cx))
             .child(self.view_button(cx))
             .child(self.close_button(cx))
             .into_any_element()
@@ -552,6 +615,8 @@ impl PlayerBar {
                                                 .child(e),
                                         )
                                     })
+                                    .child(self.play_button(cx))
+                                    .child(self.volume_control(cx))
                                     .child(self.view_button(cx))
                                     .child(self.close_button(cx)),
                             )

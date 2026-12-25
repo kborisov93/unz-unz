@@ -10,6 +10,7 @@ name = "unz"
 path = "src/main.rs"
 
 [dependencies]
+dunce = "1"
 anyhow = "1.0.105"
 clap = { version = "4.6", features = ["derive"] }
 ctrlc = "3"

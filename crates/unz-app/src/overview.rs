@@ -39,7 +39,10 @@ impl EventEmitter<OpenSettings> for OverviewPage {}
 
 impl OverviewPage {
     pub fn new(data: Entity<AppData>, cx: &mut Context<Self>) -> Self {
-        let subscriptions = vec![cx.observe(&data, |_, _, cx| cx.notify())];
+        let subscriptions = vec![
+            cx.observe(&data, |_, _, cx| cx.notify()),
+            cx.observe(&data.read(cx).activity(), |_, _, cx| cx.notify()),
+        ];
         OverviewPage {
             data,
             _subscriptions: subscriptions,
@@ -83,12 +86,181 @@ impl OverviewPage {
     }
 }
 
+/// How many of the files asked for are listed by name.
+const ASKED: usize = 5;
+
+impl OverviewPage {
+    /// What the analysis is doing, how far it is, and what's next.
+    fn analysis_panel(&self, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme().clone();
+        let data = self.data.read(cx);
+        let activity = data.activity().read(cx).clone();
+        let runs_worker = data.runs_worker();
+        // a file's name as the list knows it, else the file's own
+        let name = |path: &str| -> (Option<i64>, String) {
+            let row = data
+                .snapshot()
+                .tracks
+                .iter()
+                .find(|r| r.track.local_path.as_deref() == Some(path));
+            match row {
+                Some(r) => (
+                    Some(r.track.id),
+                    format!("{} – {}", r.track.artist, r.track.full_title()),
+                ),
+                None => {
+                    let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
+                    (None, file.to_string())
+                }
+            }
+        };
+        let now: Vec<_> = activity.analysing.iter().map(|p| name(p)).collect();
+        let asked: Vec<_> = activity
+            .progress
+            .asked
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .filter(|p| !activity.analysing.contains(p))
+            .collect();
+        let more = asked.len().saturating_sub(ASKED);
+        let asked: Vec<_> = asked.iter().take(ASKED).map(|p| name(p)).collect();
+        let (done, files, failed) = (activity.done(), activity.progress.files, activity.progress.failed);
+        let share = if files > 0 { done as f32 / files as f32 } else { 0.0 };
+
+        let mut facts = vec![format!("{} of {} files analysed", grouped(done), grouped(files))];
+        if failed > 0 {
+            facts.push(format!("{} can't be read", grouped(failed)));
+        }
+        if let Some(m) = activity.minutes_left {
+            facts.push(match m {
+                0..=90 => format!("about {m} min left"),
+                _ => format!("about {} h left", (m + 30) / 60),
+            });
+        }
+        let state = if !runs_worker {
+            "The worker is off, so nothing is analysed."
+        } else if !activity.automatic {
+            "The analysis is off (Settings). Tracks you pick with \"Analyse next\" are still analysed."
+        } else if activity.paused && !now.is_empty() {
+            "Paused; finishing these."
+        } else if activity.paused {
+            "Paused. Tracks you pick with \"Analyse next\" are still analysed."
+        } else if activity.progress.waiting == 0 {
+            "All done. New files are analysed as they arrive."
+        } else {
+            "Running: the tracks of your lists first, then the rest of your library."
+        };
+        let line =
+            |this: &Self, key: &str, i: usize, (id, text): (Option<i64>, String), cx: &mut Context<Self>| match id {
+                Some(id) => this.track_link(&format!("{key}-{i}"), id, text, cx).into_any_element(),
+                None => div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .child(text)
+                    .into_any_element(),
+            };
+        let label =
+            |text: &'static str, color: Hsla| div().w(px(90.)).flex_none().text_xs().text_color(color).child(text);
+        let now: Vec<_> = now
+            .into_iter()
+            .enumerate()
+            .map(|(i, n)| {
+                h_flex()
+                    .gap_2()
+                    .child(label("analysing", theme.blue))
+                    .child(line(self, "analysing", i, n, cx))
+            })
+            .collect();
+        let any_asked = !asked.is_empty();
+        let asked: Vec<_> = asked
+            .into_iter()
+            .enumerate()
+            .map(|(i, n)| {
+                h_flex()
+                    .gap_2()
+                    .child(label("next", theme.yellow))
+                    .child(line(self, "asked", i, n, cx))
+            })
+            .collect();
+        panel("Analysis", cx)
+            .child(muted(state, cx))
+            .child(
+                div().w_full().h(px(8.)).rounded_full().bg(theme.muted).child(
+                    div()
+                        .h_full()
+                        .rounded_full()
+                        .bg(if activity.paused {
+                            theme.muted_foreground
+                        } else {
+                            theme.green
+                        })
+                        .w(relative(share.clamp(0.0, 1.0))),
+                ),
+            )
+            .child(muted(facts.join(" · "), cx))
+            .children(now)
+            .children(asked)
+            .when(more > 0, |p| p.child(muted(format!("and {more} more asked for"), cx)))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .when(activity.automatic, |row| {
+                        row.child(
+                            Button::new("pause-analysis")
+                                .icon(if activity.paused {
+                                    IconName::Play
+                                } else {
+                                    IconName::Pause
+                                })
+                                .label(if activity.paused {
+                                    "Start analysing"
+                                } else {
+                                    "Pause analysing"
+                                })
+                                .small()
+                                .when(activity.paused, |b| b.primary())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.data.update(cx, |d, cx| d.toggle_pause(Pause::Analysis, cx))
+                                })),
+                        )
+                    })
+                    .when(any_asked, |row| {
+                        row.child(
+                            Button::new("forget-asked")
+                                .label("Clear what's next")
+                                .small()
+                                .ghost()
+                                .tooltip("They wait their turn like the others")
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.data.update(cx, |d, cx| d.forget_asked(cx))),
+                                ),
+                        )
+                    }),
+            )
+    }
+}
+
+/// 3193 -> "3,193".
+pub fn grouped(n: i64) -> String {
+    let digits = n.abs().to_string();
+    let mut out = String::new();
+    for (i, d) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(d);
+    }
+    if n < 0 { format!("-{out}") } else { out }
+}
+
 impl Render for OverviewPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let snapshot = self.data.read(cx).snapshot().clone();
         let runs_worker = self.data.read(cx).runs_worker();
         let theme = cx.theme().clone();
-        let total = snapshot.tracks.len();
+        let total = snapshot.wanted().count();
         let have = snapshot.count(TrackStatus::Imported) + snapshot.count(TrackStatus::InLibrary);
 
         // ---- slskd needs the account, or has a problem
@@ -359,8 +531,7 @@ impl Render for OverviewPage {
         });
         // files whose spectrum gave them away (kept because "Delete fakes" is off, or found in the library)
         let fakes = snapshot
-            .tracks
-            .iter()
+            .wanted()
             .filter(|r| r.file.quality.as_deref() == Some("fake"))
             .count();
         let fake_card = (fakes > 0).then(|| {
@@ -430,6 +601,7 @@ impl Render for OverviewPage {
                     .flex_wrap()
                     .children(worker)
                     .children(not_running)
+                    .child(self.analysis_panel(cx))
                     .child(now_panel),
             )
             .child(
